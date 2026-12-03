@@ -57,12 +57,15 @@ fn use_fsr(
         "4K PC upscaling (FSR / DLSS) requires Series X mode"
     );
     fsr_4k::prepare_fsr_4k(prepared, preset)?;
+    let display_mode = victory_loader::resolution::asked_output()
+        .map(|(w, h)| format!("{w}x{h}"))
+        .unwrap_or_else(|| "3840x2160".to_owned());
     if victory_hle::modules::fidelityfx::dlss_requested() {
         match victory_hle::modules::fidelityfx::use_dlss(cfg.streamline_dir.as_deref(), preset.mode()) {
             Ok(()) => {
                 // SAFETY: Windows supports setting the environment across threads.
                 // No title code has run or queried DXGI yet.
-                unsafe { std::env::set_var("VICTORY_DISPLAY_MODE", "3840x2160") };
+                unsafe { std::env::set_var("VICTORY_DISPLAY_MODE", &display_mode) };
                 return cfg.cache_subdir(&format!("images/fsr-{}-4k-sdr", preset.name()));
             }
             Err(e) => {
@@ -101,7 +104,7 @@ fn use_fsr(
     }
     // SAFETY: Windows supports setting the environment across threads.
     // No title code has run or queried DXGI yet.
-    unsafe { std::env::set_var("VICTORY_DISPLAY_MODE", "3840x2160") };
+    unsafe { std::env::set_var("VICTORY_DISPLAY_MODE", &display_mode) };
     cfg.cache_subdir(&format!("images/fsr-{}-4k-sdr", preset.name()))
 }
 
@@ -145,6 +148,12 @@ pub fn run(
 
     let images = cfg.cache_subdir("images")?;
     victory_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
+    if std::env::var_os("VICTORY_DISPLAY_MODE").is_none()
+        && let Some((w, h)) = victory_loader::resolution::asked_output()
+    {
+        // SAFETY: no title code has run or queried DXGI yet.
+        unsafe { std::env::set_var("VICTORY_DISPLAY_MODE", format!("{w}x{h}")) };
+    }
     let mut fsr_cache = None;
     if let Some(preset) = fsr {
         match use_fsr(&mut prepared, preset, console, &cfg, from_menu) {
@@ -193,18 +202,33 @@ pub fn run(
     let manifest =
         std::fs::read_to_string(title_dir.join("MicrosoftGame.config")).unwrap_or_default();
     let title = victory_hle::runtime::Title::from_manifest(&manifest);
+    let title_data_dir = cfg.data_subdir(&format!("{:08X}", title.id))?;
     let storage = cfg.data_subdir(&format!("{:08X}/storage", title.id))?;
+    let raw_profile = std::env::var("VICTORY_SAVE_PROFILE").unwrap_or_default();
+    let save_profile = victory_hle::profiles::display_name(&raw_profile);
+    let saves_dir = victory_hle::profiles::saves_dir_for(&title_data_dir, &raw_profile);
     println!(
         "title          {:08X}, storage {} ({} MB)",
         title.id,
         storage.display(),
         title.storage_bytes >> 20
     );
+    println!(
+        "save profile   {} ({})",
+        save_profile,
+        saves_dir.display()
+    );
     // The console's fixed drives: the package as `G:`, temporary files `T:`.
     victory_hle::modules::files::mount_at('G', title_dir);
     let temp = cfg.data_subdir(&format!("{:08X}/temp", title.id))?;
     victory_hle::modules::files::mount_at('T', &temp);
-    victory_hle::runtime::set_title(victory_hle::runtime::Title { storage, ..title });
+    victory_hle::runtime::set_title(victory_hle::runtime::Title {
+        storage,
+        saves_dir,
+        save_profile: save_profile.clone(),
+        ..title
+    });
+    victory_hle::modules::xuser::configure_active(&title_data_dir, &save_profile);
     victory_hle::console::set(match console {
         Console::SeriesX => victory_hle::console::Console::SeriesX,
         Console::SeriesS => victory_hle::console::Console::SeriesS,
@@ -287,22 +311,22 @@ pub fn run(
             0
         };
         let cbv_min_align = victory_loader::constant_ring::asked_entry_min_align();
-        let mem_cbs = victory_loader::recomp::mem::Callbacks {
+        let mem_cbs = victory_recomp::mem::Callbacks {
             on_alloc: victory_hle::recomp_mem::on_alloc as *const () as usize,
             on_free: victory_hle::recomp_mem::on_free as *const () as usize,
         };
         // SAFETY: the image stays mapped, nothing of it has run yet, and
         // `marks` / `mem_cbs` point to `'static` items.
         let applied = unsafe {
-            victory_loader::recomp::apply_asked(image.base(), size, marks, cbv_min_align, mem_cbs)
+            victory_recomp::apply_asked(image.base(), size, marks, cbv_min_align, mem_cbs)
         };
         victory_hle::recomp_mem::set_mode(applied.readback_mode);
         if applied.tables_active || applied.ring_replaced > 0 || applied.mem_active {
-            victory_hle::recomp_mem::register_periodic_log(victory_loader::recomp::log_periodic);
+            victory_hle::recomp_mem::register_periodic_log(victory_recomp::log_periodic);
         }
         applied
     } else {
-        victory_loader::recomp::Applied::default()
+        victory_recomp::Applied::default()
     };
     // Renderer port #2 (VICTORY_PORT_DESCRIPTORS=1): the title's stores of
     // descriptor records tell the layer their slots. When surgical recomp
@@ -448,13 +472,15 @@ pub fn run(
         // hook is a function of ours of that signature that does not unwind.
         unsafe { victory_loader::queue_hook::apply_asked(image.base(), size, hook as usize) };
     }
-    // The output size and render scale (VICTORY_OUTPUT, VICTORY_RENDER_SCALE,
-    // VICTORY_UPSCALER; each off without it).
+    // The output size, ultrawide aspect-ratio patch, and (when PC FSR/DLSS is
+    // not already patching the upscaler) render scale / upscaler picker
+    // (VICTORY_OUTPUT, VICTORY_ULTRAWIDE, VICTORY_RENDER_SCALE,
+    // VICTORY_FFX_SCALE, VICTORY_UPSCALER; each off without it).
     #[cfg(windows)]
-    if execute && fsr.is_none() {
+    if execute {
         let size = image.info().size_of_image as usize;
         // SAFETY: the image stays mapped and nothing of it has run yet.
-        unsafe { victory_loader::resolution::apply_asked(image.base(), size) };
+        unsafe { victory_loader::resolution::apply_asked(image.base(), size, fsr.is_none()) };
     }
     // Experimental glass screen-space reflections (VICTORY_GLASS_SSR=1):
     // widens the reflection pre-pass SSR mask from opaque+water (0x05) to
@@ -505,7 +531,7 @@ pub fn run(
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
     victory_hle::known_pipelines::flush();
     #[cfg(windows)]
-    victory_loader::recomp::log_summary();
+    victory_recomp::log_summary();
     println!("title exited with {code}");
     Ok(())
 }

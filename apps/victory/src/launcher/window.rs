@@ -5,7 +5,7 @@
 //! launch dock with Play on the right.
 
 use std::ffi::c_void;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -32,13 +32,16 @@ use windows_sys::Win32::UI::Shell::{SHCreateMemStream, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::choices::{
-    CAPS, Choices, INPLACE_MODES, PROFILES, THREAD_PROFILES, extra, logical_cpus, thread_counts, threads_for,
+    CAPS, Choices, INPLACE_MODES, OUTPUT_RESOLUTIONS, PROFILES, THREAD_PROFILES, extra, logical_cpus,
+    thread_counts, threads_for,
 };
 use super::pagefile::{self, PagefileHealth, PagefileInfo};
+use super::profile_dialog;
 use super::{
     BUSY, CANCELLED_CODE, CacheHealth, Job, Progress, TITLE, cancel, detected_gpus, fmt_num, home, keep, kept,
-    probe_cache, selected_gpu, start, wide,
+    load_save_profiles, probe_cache, selected_gpu, start, wide,
 };
+use victory_hle::profiles::{self, ProfileInfo};
 use victory_shader::emit::host::{AdapterInfo, GpuVendor};
 
 /// A job is over: its exit code, and what it was.
@@ -134,6 +137,8 @@ enum What {
     FsrVersion,
     Framegen,
     FramegenVersion,
+    Resolution,
+    Ultrawide,
     Cap,
     Console,
     Borderless,
@@ -151,6 +156,12 @@ enum What {
     Defaults,
     // Game & Tools tab
     Browse,
+    SaveProfile,
+    ProfileNew,
+    ProfileDuplicate,
+    ProfileRename,
+    ProfileDelete,
+    ProfileFolder,
     Prepare,
     SkipIntro,
     Shaders,
@@ -186,22 +197,26 @@ struct Widget {
     at: [i32; 4],
 }
 
-const fn row(what: What, tab: Tab, kind: Kind, label: &'static str, y: i32, help: &'static str) -> Widget {
-    Widget { what, scope: Scope::Tab(tab), kind, label, help, at: [42, y, 640, 40] }
+const fn gfx_row(what: What, kind: Kind, label: &'static str, y: i32, help: &'static str) -> Widget {
+    Widget { what, scope: Scope::Tab(Tab::Graphics), kind, label, help, at: [42, y, 640, 36] }
 }
 
 const fn perf_row(what: What, kind: Kind, label: &'static str, y: i32, help: &'static str) -> Widget {
     Widget { what, scope: Scope::Tab(Tab::Performance), kind, label, help, at: [42, y, 640, 34] }
 }
 
+const fn tools_row(what: What, kind: Kind, label: &'static str, y: i32, help: &'static str) -> Widget {
+    Widget { what, scope: Scope::Tab(Tab::Tools), kind, label, help, at: [42, y, 640, 36] }
+}
+
 const fn button(what: What, scope: Scope, label: &'static str, at: [i32; 4], help: &'static str) -> Widget {
     Widget { what, scope, kind: Kind::Button, label, help, at }
 }
 
-const WIDGETS: [Widget; 37] = [
+const WIDGETS: [Widget; 45] = [
     // --- Global top bar ---
     Widget { what: What::TabHome, scope: Scope::Global, kind: Kind::Tab, label: "首页", help: "启动器主页。", at: [331, 12, 96, 28] },
-    Widget { what: What::TabGraphics, scope: Scope::Global, kind: Kind::Tab, label: "画面", help: "升采样、帧生成、帧率上限与显示选项。", at: [429, 12, 116, 28] },
+    Widget { what: What::TabGraphics, scope: Scope::Global, kind: Kind::Tab, label: "画面", help: "升采样、帧生成、输出分辨率、超宽屏与显示选项。", at: [429, 12, 116, 28] },
     Widget { what: What::TabPerformance, scope: Scope::Global, kind: Kind::Tab, label: "性能", help: "渲染器优化、预设与启动覆盖项。", at: [547, 12, 136, 28] },
     Widget { what: What::TabTools, scope: Scope::Global, kind: Kind::Tab, label: "游戏与工具", help: "游戏可执行文件位置、着色器翻译与管线预热。", at: [685, 12, 136, 28] },
     Widget { what: What::GpuSelect, scope: Scope::Global, kind: Kind::GpuPill, label: "显卡", help: "检测到的显卡（NVIDIA 模式会自动设置；多显卡电脑点击切换）。NVIDIA 支持仍在开发中，可能有 BUG。", at: [838, 13, 218, 26] },
@@ -211,15 +226,17 @@ const WIDGETS: [Widget; 37] = [
     Widget { what: What::HomeSummary, scope: Scope::Tab(Tab::Home), kind: Kind::HomePill, label: "配置概览", help: "点击配置画面与性能设置。", at: [266, 456, 620, 40] },
     Widget { what: What::HomePagefile, scope: Scope::Tab(Tab::Home), kind: Kind::HomePill, label: "页面文件警告", help: "Windows 页面文件低于 32 GB —— 点击进行引导或自动设置。", at: [266, 504, 620, 34] },
     // --- Graphics tab ---
-    row(What::Fsr, Tab::Graphics, Kind::Step, "升采样器", 104, "取代游戏自带升采样的 PC 方案（NVIDIA DLSS 或 AMD FSR）。档位越低越省显卡，不省处理器。"),
-    row(What::FsrVersion, Tab::Graphics, Kind::Step, "升采样引擎", 146, "NVIDIA DLSS（RTX 显卡经 Streamline）、支持时的 AMD FSR 4，或 AMD FSR 3.1。也可在游戏内（F1）切换。"),
-    row(What::Framegen, Tab::Graphics, Kind::Switch, "帧生成", 188, "在游戏真实帧之间生成帧（NVIDIA DLSS FG + Reflex，或 AMD FSR FG）。需要 PC 升采样。可在游戏内（F1）开关。"),
-    row(What::FramegenVersion, Tab::Graphics, Kind::Step, "生成方式", 230, "NVIDIA DLSS 帧生成（RTX 40+ 为 2x，RTX 50+ 配 Reflex 可 3x/4x 多帧），或 AMD FSR 4 / FSR 3.1。"),
-    row(What::Cap, Tab::Graphics, Kind::Step, "帧率上限", 320, "游戏的帧率。可在游戏内（F1）更改，并会被保留。"),
-    row(What::Console, Tab::Graphics, Kind::Step, "主机型号", 362, "游戏认为自己运行在哪种主机上：分辨率与内存按它来定。"),
-    row(What::Borderless, Tab::Graphics, Kind::Switch, "无边框全屏", 404, "画面铺满整屏，不带窗口边框。"),
-    row(What::RayTracing, Tab::Graphics, Kind::Switch, "光线追踪光照", 446, "游戏自带的追踪式间接光：室内光照更好，约慢三分之一。"),
-    row(What::PcQuality, Tab::Graphics, Kind::Switch, "PC 高画质预设", 488, "应用调校过的 PC High 画质档（阴影、体积、光线步进、水面、贴花、计算暂存），小物件剔除 1.35、LOD 0.85，以提高原生帧率。"),
+    gfx_row(What::Fsr, Kind::Step, "升采样器", 84, "取代游戏自带升采样的 PC 方案（NVIDIA DLSS 或 AMD FSR）。档位越低越省显卡，不省处理器。"),
+    gfx_row(What::FsrVersion, Kind::Step, "升采样引擎", 122, "NVIDIA DLSS（RTX 显卡经 Streamline）、支持时的 AMD FSR 4，或 AMD FSR 3.1。也可在游戏内（F1）切换。"),
+    gfx_row(What::Framegen, Kind::Switch, "帧生成", 160, "在游戏真实帧之间生成帧（NVIDIA DLSS FG + Reflex，或 AMD FSR FG）。需要 PC 升采样。可在游戏内（F1）开关。"),
+    gfx_row(What::FramegenVersion, Kind::Step, "生成方式", 198, "NVIDIA DLSS 帧生成（RTX 40+ 为 2x，RTX 50+ 配 Reflex 可 3x/4x 多帧），或 AMD FSR 4 / FSR 3.1。"),
+    gfx_row(What::Resolution, Kind::Step, "输出分辨率", 272, "游戏呈现分辨率（默认 4K、原生显示器、16:9、16:10、21:9 或 32:9）。降低分辨率可减轻显卡负载；非 16:9 模式会自动启用 Hor+ 超宽屏补丁。"),
+    gfx_row(What::Ultrawide, Kind::Switch, "超宽屏比例补丁", 310, "移除主机的 16:9 比例锁定，让相机在 16:10、21:9 和 32:9 显示器上以真正的 Hor+ 透视渲染，画面不拉伸。"),
+    gfx_row(What::Cap, Kind::Step, "帧率上限", 348, "游戏的帧率。可在游戏内（F1）更改，并会被保留。"),
+    gfx_row(What::Console, Kind::Step, "主机型号", 386, "游戏认为自己运行在哪种主机上：分辨率与内存按它来定。"),
+    gfx_row(What::Borderless, Kind::Switch, "无边框全屏", 424, "画面铺满整屏，不带窗口边框。"),
+    gfx_row(What::RayTracing, Kind::Switch, "光线追踪光照", 462, "游戏自带的追踪式间接光：室内光照更好，约慢三分之一。"),
+    gfx_row(What::PcQuality, Kind::Switch, "PC 高画质预设", 500, "应用调校过的 PC High 画质档（阴影、体积、光线步进、水面、贴花、计算暂存），小物件剔除 1.35、LOD 0.85，以提高原生帧率。"),
     // --- Performance tab ---
     perf_row(What::Fast, Kind::Switch, "快速渲染器", 84, "实测能省时间的渲染器设置。推荐。"),
     perf_row(What::Stream, Kind::Switch, "更大的流式加载上限", 119, "把游戏的流式加载上限提高到主机之上。推荐。"),
@@ -231,14 +248,20 @@ const WIDGETS: [Widget; 37] = [
     button(What::Safe, Scope::Tab(Tab::Performance), "安全设置", [42, 370, 312, 36], "关掉较新的快速路径：出问题时第一个该试的。"),
     button(What::Defaults, Scope::Tab(Tab::Performance), "恢复默认", [370, 370, 312, 36], "全部回到推荐值。游戏路径保持不变。"),
     // --- Game & Tools tab ---
-    button(What::Browse, Scope::Tab(Tab::Tools), "浏览", [572, 106, 110, 40], "游戏所在位置。本程序放在游戏文件夹里时会自动找到。"),
-    row(What::Prepare, Tab::Tools, Kind::Switch, "启动前翻译并预热", 198, "每次启动前都做这两件事。没有新内容时很快。"),
-    row(What::SkipIntro, Tab::Tools, Kind::Switch, "跳过开场片头", 240, "只跳过游戏的 4K 启动片头。游戏内过场、电视、电话和菜单背景仍正常播放。"),
-    button(What::Shaders, Scope::Tab(Tab::Tools), "翻译着色器", [42, 336, 204, 42], "提前翻译游戏的着色器。每次更新后做一次；可能需要一段时间。"),
-    button(What::Warm, Scope::Tab(Tab::Tools), "预热已用管线", [260, 336, 204, 42], "编译你目前遇到过的管线，下次不再卡顿。"),
-    button(What::WarmAll, Scope::Tab(Tab::Tools), "预热全部管线", [478, 336, 204, 42], "编译所有记录过的管线。第一次很久；中断后会接着跑。"),
-    button(What::ToolsLogs, Scope::Tab(Tab::Tools), "打开日志文件夹", [42, 438, 240, 40], "打开保存运行日志和启动器输出的文件夹。"),
-    button(What::ToolsPagefile, Scope::Tab(Tab::Tools), "页面文件设置", [294, 438, 240, 40], "检查 Windows 页面文件（建议 32 GB+，防止 1.5 秒流式加载卡顿和内存不足崩溃），并帮助自动或手动配置。"),
+    button(What::Browse, Scope::Tab(Tab::Tools), "浏览", [572, 84, 110, 36], "游戏所在位置。本程序放在游戏文件夹里时会自动找到。"),
+    tools_row(What::SaveProfile, Kind::Step, "存档配置档", 158, "为不同周目和测试建立独立存档。默认档保持现有存档不动；也可在游戏内用账号选择器（Y）切换。"),
+    button(What::ProfileNew, Scope::Tab(Tab::Tools), "新建配置档", [42, 200, 122, 34], "创建一个独立的新存档配置档（可空档重新开始，或从当前配置档复制）。"),
+    button(What::ProfileDuplicate, Scope::Tab(Tab::Tools), "复制配置档", [171, 200, 122, 34], "把当前配置档的存档复制到新配置档，方便安全测试或分支。"),
+    button(What::ProfileRename, Scope::Tab(Tab::Tools), "重命名", [300, 200, 122, 34], "重命名选中的自定义配置档，不会丢失存档。默认配置档受保护。"),
+    button(What::ProfileDelete, Scope::Tab(Tab::Tools), "删除", [429, 200, 122, 34], "删除选中的自定义配置档。默认配置档受保护，无法删除。"),
+    button(What::ProfileFolder, Scope::Tab(Tab::Tools), "打开文件夹", [558, 200, 124, 34], "在资源管理器中打开当前配置档的文件夹。"),
+    tools_row(What::Prepare, Kind::Switch, "启动前翻译并预热", 272, "每次启动前都做这两件事。没有新内容时很快。"),
+    tools_row(What::SkipIntro, Kind::Switch, "跳过开场片头", 310, "只跳过游戏的 4K 启动片头。游戏内过场、电视、电话和菜单背景仍正常播放。"),
+    button(What::Shaders, Scope::Tab(Tab::Tools), "翻译着色器", [42, 388, 204, 38], "提前翻译游戏的着色器。每次更新后做一次；可能需要一段时间。"),
+    button(What::Warm, Scope::Tab(Tab::Tools), "预热已用管线", [260, 388, 204, 38], "编译你目前遇到过的管线，下次不再卡顿。"),
+    button(What::WarmAll, Scope::Tab(Tab::Tools), "预热全部管线", [478, 388, 204, 38], "编译所有记录过的管线。第一次很久；中断后会接着跑。"),
+    button(What::ToolsLogs, Scope::Tab(Tab::Tools), "打开日志文件夹", [42, 470, 240, 36], "打开保存运行日志和启动器输出的文件夹。"),
+    button(What::ToolsPagefile, Scope::Tab(Tab::Tools), "页面文件设置", [294, 470, 240, 36], "检查 Windows 页面文件（建议 32 GB+，防止 1.5 秒流式加载卡顿和内存不足崩溃），并帮助自动或手动配置。"),
     // --- Global bottom bar ---
     Widget { what: What::StatusArea, scope: Scope::Global, kind: Kind::BottomLink, label: "系统状态", help: "点击打开“游戏与工具”，或定位游戏可执行文件。", at: [28, 572, 850, 64] },
     button(What::Play, Scope::Global, "开始游戏", [896, 578, 228, 52], "预热完成后启动游戏；显示“先预热”时，点击会先翻译着色器并预热已用管线。"),
@@ -299,6 +322,8 @@ struct State {
     gpu: Option<AdapterInfo>,
     gpus: Vec<AdapterInfo>,
     pagefile: PagefileInfo,
+    title_data_dir: Option<PathBuf>,
+    profiles: Vec<ProfileInfo>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -322,11 +347,60 @@ fn first_inspectable(tab: Tab) -> Option<usize> {
     })
 }
 
+fn upscaler_render_size(profile_idx: usize, (w, h): (u32, u32)) -> Option<(u32, u32)> {
+    let scale: f32 = match profile_idx {
+        1 => 2.0 / 3.0,
+        2 => 1.0 / 1.7,
+        3 => 0.5,
+        _ => return None,
+    };
+    Some(((w as f32 * scale) as u32, (h as f32 * scale) as u32))
+}
+
+fn aspect_label(w: u32, h: u32) -> &'static str {
+    let ratio = w as f64 / h.max(1) as f64;
+    if (ratio - 16.0 / 9.0).abs() < 0.03 {
+        "16:9 标准"
+    } else if (ratio - 16.0 / 10.0).abs() < 0.03 {
+        "16:10 宽屏"
+    } else if (ratio - 21.0 / 9.0).abs() < 0.12 {
+        "21:9 超宽屏"
+    } else if (ratio - 32.0 / 9.0).abs() < 0.15 {
+        "32:9 超级超宽"
+    } else if ratio > 16.0 / 9.0 {
+        "超宽屏"
+    } else {
+        "自定义"
+    }
+}
+
 /// The texts a [`Kind::Step`] goes through, and which is shown.
 fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
+    values_for(what, c, &[])
+}
+
+fn values_for(what: What, c: &Choices, save_profiles: &[ProfileInfo]) -> (Vec<String>, usize) {
     let fixed = |names: &[&str], at: usize| (names.iter().map(|n| (*n).to_owned()).collect(), at);
     match what {
-        What::Fsr => fixed(&PROFILES.map(|(_, name)| name), c.fsr),
+        What::Fsr => {
+            let out = c.effective_output();
+            if out == (3840, 2160) {
+                fixed(&PROFILES.map(|(_, name)| name), c.fsr)
+            } else {
+                let (w, h) = out;
+                let names = PROFILES
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (_, fallback))| match (i, upscaler_render_size(i, out)) {
+                        (1, Some((rw, rh))) => format!("质量（{rw}\u{00d7}{rh} \u{2192} {w}\u{00d7}{h}）"),
+                        (2, Some((rw, rh))) => format!("均衡（{rw}\u{00d7}{rh} \u{2192} {w}\u{00d7}{h}）"),
+                        (3, Some((rw, rh))) => format!("性能（{rw}\u{00d7}{rh} \u{2192} {w}\u{00d7}{h}）"),
+                        _ => (*fallback).to_owned(),
+                    })
+                    .collect();
+                (names, c.fsr.min(PROFILES.len() - 1))
+            }
+        }
         What::FsrVersion => fixed(
             &["FSR 4", "FSR 3.1", "NVIDIA DLSS"],
             if c.dlss { 2 } else { usize::from(!c.fsr4) },
@@ -340,6 +414,35 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
                 _ => usize::from(c.framegen_3),
             },
         ),
+        What::Resolution => {
+            let mut names: Vec<String> = OUTPUT_RESOLUTIONS
+                .iter()
+                .map(|(k, label)| {
+                    if *k == "native"
+                        && let Some((mw, mh)) = victory_loader::resolution::primary_monitor_size()
+                    {
+                        format!("原生（{mw}\u{00d7}{mh}）")
+                    } else {
+                        (*label).to_owned()
+                    }
+                })
+                .collect();
+            let cur = c.output.trim();
+            let at = if cur.is_empty() || cur.eq_ignore_ascii_case("3840x2160") {
+                0
+            } else if cur.eq_ignore_ascii_case("auto") {
+                1
+            } else if let Some(pos) = OUTPUT_RESOLUTIONS
+                .iter()
+                .position(|(k, _)| !k.is_empty() && k.eq_ignore_ascii_case(cur))
+            {
+                pos
+            } else {
+                names.push(format!("{cur}（自定义）"));
+                names.len() - 1
+            };
+            (names, at)
+        }
         What::Console => fixed(&["Xbox Series X", "Xbox Series S"], usize::from(c.series_s)),
         What::Inplace => fixed(&INPLACE_MODES, usize::from(c.inplace.min(2))),
         What::Threads => {
@@ -349,10 +452,31 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
                 .enumerate()
                 .map(|(i, (_, label))| {
                     let (thin, wide) = threads_for(i, cpus);
-                    format!("{label}（thin {thin} · wide {wide}）")
+                    format!("{label}（thin {thin} \u{00b7} wide {wide}）")
                 })
                 .collect();
             (names, c.threads.min(THREAD_PROFILES.len() - 1))
+        }
+        What::SaveProfile => {
+            if save_profiles.is_empty() {
+                return (vec!["默认（Player）".to_owned()], 0);
+            }
+            let names: Vec<String> = save_profiles
+                .iter()
+                .map(|p| {
+                    if p.is_default {
+                        format!("默认（{}）", p.gamertag)
+                    } else {
+                        p.name.clone()
+                    }
+                })
+                .collect();
+            let active = profiles::display_name(&c.save_profile);
+            let at = save_profiles
+                .iter()
+                .position(|p| p.name.eq_ignore_ascii_case(&active))
+                .unwrap_or(0);
+            (names, at)
         }
         What::Cap => {
             let near = |v: &str| matches!((v.parse::<f64>(), c.cap.parse::<f64>()), (Result::Ok(a), Result::Ok(b)) if (a - b).abs() < 0.05);
@@ -372,7 +496,12 @@ fn values(what: What, c: &Choices) -> (Vec<String>, usize) {
     }
 }
 
+#[cfg(test)]
 fn choose(what: What, at: usize, c: &mut Choices) {
+    choose_for(what, at, c, &[]);
+}
+
+fn choose_for(what: What, at: usize, c: &mut Choices, save_profiles: &[ProfileInfo]) {
     match what {
         What::Fsr => c.fsr = at.min(PROFILES.len() - 1),
         What::FsrVersion => match at {
@@ -405,9 +534,21 @@ fn choose(what: What, at: usize, c: &mut Choices) {
             }
             _ => {}
         },
+        What::Resolution => {
+            if let Some((key, _)) = OUTPUT_RESOLUTIONS.get(at) {
+                c.output = (*key).to_owned();
+                let (w, h) = c.effective_output();
+                c.ultrawide = victory_loader::resolution::is_non_16_9(w, h);
+            }
+        }
         What::Console => c.series_s = at == 1,
         What::Inplace => c.inplace = at.min(2) as u8,
         What::Threads => c.threads = at.min(THREAD_PROFILES.len() - 1),
+        What::SaveProfile => {
+            if let Some(p) = save_profiles.get(at) {
+                c.save_profile = if p.is_default { String::new() } else { p.name.clone() };
+            }
+        }
         What::Cap => {
             if let Some((v, _)) = CAPS.get(at) {
                 c.cap = (*v).to_owned();
@@ -417,9 +558,18 @@ fn choose(what: What, at: usize, c: &mut Choices) {
     }
 }
 
+fn active_profile<'a>(c: &Choices, save_profiles: &'a [ProfileInfo]) -> Option<&'a ProfileInfo> {
+    let want = profiles::display_name(&c.save_profile);
+    save_profiles
+        .iter()
+        .find(|p| p.name.eq_ignore_ascii_case(&want))
+        .or_else(|| save_profiles.first())
+}
+
 fn switch_of(what: What, c: &mut Choices) -> Option<&mut bool> {
     Some(match what {
         What::Framegen => &mut c.framegen,
+        What::Ultrawide => &mut c.ultrawide,
         What::Borderless => &mut c.borderless,
         What::RayTracing => &mut c.ray_tracing,
         What::PcQuality => &mut c.pc_quality,
@@ -444,6 +594,8 @@ fn usable(what: What, c: &Choices, cache: CacheHealth, has_progress: bool) -> bo
         What::FramegenVersion => !c.series_s && c.fsr != 0 && c.framegen,
         What::Threads => c.fast,
         What::GpuSelect => !BUSY.load(Ordering::Acquire),
+        What::SaveProfile | What::ProfileNew | What::ProfileDuplicate => !BUSY.load(Ordering::Acquire),
+        What::ProfileRename | What::ProfileDelete => !BUSY.load(Ordering::Acquire) && !profiles::is_default_name(&c.save_profile),
         What::Play => (!BUSY.load(Ordering::Acquire) && !matches!(cache, CacheHealth::Checking)) || has_progress,
         What::Shaders | What::Warm | What::WarmAll => !BUSY.load(Ordering::Acquire),
         _ => true,
@@ -529,6 +681,21 @@ fn short_profile_summary(c: &Choices) -> String {
             _ => "帧生成".into(),
         });
     }
+    let (out_w, out_h) = c.effective_output();
+    let custom_out = !c.output.trim().is_empty() && (out_w, out_h) != (3840, 2160);
+    let non_16_9 = victory_loader::resolution::is_non_16_9(out_w, out_h);
+    if custom_out {
+        let res_tag = match (out_w, out_h) {
+            (1280, 720) => "720P".into(),
+            (1920, 1080) => "1080P".into(),
+            (2560, 1440) => "1440P".into(),
+            _ if non_16_9 => format!("{out_w}\u{00d7}{out_h} UW"),
+            _ => format!("{out_w}\u{00d7}{out_h}"),
+        };
+        parts.push(res_tag);
+    } else if c.ultrawide {
+        parts.push("超宽屏".into());
+    }
     let (caps, cap_i) = values(What::Cap, c);
     if let Some(cap) = caps.get(cap_i) {
         parts.push(cap.to_ascii_uppercase());
@@ -538,6 +705,9 @@ fn short_profile_summary(c: &Choices) -> String {
     }
     if c.nvidia {
         parts.push("NVIDIA".into());
+    }
+    if !profiles::is_default_name(&c.save_profile) {
+        parts.push(format!("存档：{}", c.save_profile.trim().to_ascii_uppercase()));
     }
     parts.push(if c.safe() { "安全模式".into() } else { "快速".into() });
     parts.join("  \u{00b7}  ")
@@ -872,7 +1042,7 @@ fn draw_home(c: &Canvas, s: &State, a: &Assets) {
         c.stroke_round_argb(banner, 4, 1.0, 0x9000_0000 | AMBER);
         c.fill_rect_argb([banner[0] + 1, banner[1] + 5, 3, banner[3] - 10], 0xff00_0000 | AMBER);
         c.text(
-            "NVIDIA GPU SUPPORT IS WORK IN PROGRESS  \u{00b7}  MAY HAVE BUGS OR NOT WORK CORRECTLY",
+            "NVIDIA 显卡支持仍在开发中  \u{00b7}  可能有 BUG 或无法正常工作",
             [banner[0] + 14, banner[1], banner[2] - 28, banner[3]],
             11,
             700,
@@ -936,11 +1106,11 @@ fn draw_home(c: &Canvas, s: &State, a: &Assets) {
         c.fill_rect_argb([pill.at[0] + 1, pill.at[1] + 5, 3, pill.at[3] - 10], 0xff00_0000 | AMBER);
         let text = match s.pagefile.health() {
             PagefileHealth::Low => format!(
-                "LOW PAGEFILE ({})  \u{00b7}  32 GB+ RECOMMENDED  \u{00b7}  CLICK FOR SETUP HELP",
+                "页面文件偏低（{}）  \u{00b7}  建议 32 GB+  \u{00b7}  点击查看设置帮助",
                 s.pagefile.live_gb_text()
             ),
             PagefileHealth::PendingReboot => format!(
-                "PAGEFILE SET TO {}  \u{00b7}  RESTART WINDOWS TO APPLY",
+                "页面文件已设为 {}  \u{00b7}  重启 Windows 后生效",
                 s.pagefile.configured_text()
             ),
             PagefileHealth::Ok => String::new(),
@@ -987,6 +1157,35 @@ fn draw_inspector(c: &Canvas, s: &State, active_idx: Option<usize>) {
                 meta.push(("游戏内同步", "与 F1 菜单共享".into(), ROSE));
             }
         }
+        What::Resolution | What::Ultrawide => {
+            let (out_w, out_h) = s.choices.effective_output();
+            let non_16_9 = victory_loader::resolution::is_non_16_9(out_w, out_h);
+            let uw_active = s.choices.ultrawide || non_16_9;
+            meta.push(("输出", format!("{out_w}\u{00d7}{out_h}"), INK));
+            meta.push((
+                "宽高比",
+                format!("{} ({:.2}:1)", aspect_label(out_w, out_h), out_w as f64 / out_h.max(1) as f64),
+                if non_16_9 { ROSE } else { SUBTEXT },
+            ));
+            meta.push((
+                "HOR+ 补丁",
+                if uw_active {
+                    if non_16_9 { "启用（自动）".into() } else { "启用".into() }
+                } else {
+                    "关闭（原厂 16:9）".into()
+                },
+                if uw_active { TEAL } else { DIM },
+            ));
+            if let Some((mw, mh)) = victory_loader::resolution::primary_monitor_size() {
+                meta.push(("主显示器", format!("{mw}\u{00d7}{mh}"), SUBTEXT));
+            }
+            if !s.choices.series_s
+                && let Some((rw, rh)) = upscaler_render_size(s.choices.fsr, (out_w, out_h))
+            {
+                meta.push(("渲染目标", format!("{rw}\u{00d7}{rh}"), TEAL));
+            }
+            meta.push(("着色器缓存", "无需重建".into(), TEAL));
+        }
         What::Cap => {
             meta.push(("游戏内同步", "与 F1 菜单共享".into(), ROSE));
         }
@@ -1019,7 +1218,39 @@ fn draw_inspector(c: &Canvas, s: &State, active_idx: Option<usize>) {
             let cpus = logical_cpus();
             let (thin, wide) = thread_counts(s.choices.threads);
             meta.push(("检测到的 CPU", format!("{cpus} 个逻辑线程"), SUBTEXT));
-            meta.push(("活动线程池", if s.choices.fast { format!("{thin} thin · {wide} wide") } else { "安全模式（默认）".into() }, if s.choices.fast { TEAL } else { DIM }));
+            meta.push(("活动线程池", if s.choices.fast { format!("thin {thin} \u{00b7} wide {wide}") } else { "安全模式（默认）".into() }, if s.choices.fast { TEAL } else { DIM }));
+        }
+        What::SaveProfile
+        | What::ProfileNew
+        | What::ProfileDuplicate
+        | What::ProfileRename
+        | What::ProfileDelete
+        | What::ProfileFolder => {
+            if let Some(p) = active_profile(&s.choices, &s.profiles) {
+                meta.push(("当前配置档", p.name.clone(), if p.is_default { TEAL } else { ROSE }));
+                meta.push(("游戏内名称", p.gamertag.clone(), INK));
+                meta.push((
+                    "存储位置",
+                    if p.is_default {
+                        "旧版 saves/（受保护）".into()
+                    } else {
+                        "独立 save-profiles/".into()
+                    },
+                    if p.is_default { TEAL } else { SUBTEXT },
+                ));
+                let data_text = if p.files == 0 {
+                    "空（新游戏）".into()
+                } else {
+                    format!(
+                        "{} \u{00b7} {} 个文件",
+                        profiles::format_size(p.bytes),
+                        p.files
+                    )
+                };
+                meta.push(("存档数据", data_text, SUBTEXT));
+            }
+            meta.push(("配置档", format!("共 {} 个", s.profiles.len().max(1)), SUBTEXT));
+            meta.push(("游戏内切换", "账号选择器（Y）".into(), ROSE));
         }
         What::SkipIntro => {
             meta.push(("范围", "仅启动片头（4K）".into(), TEAL));
@@ -1028,20 +1259,20 @@ fn draw_inspector(c: &Canvas, s: &State, active_idx: Option<usize>) {
         What::ToolsPagefile => {
             let pf = &s.pagefile;
             let (live_col, state_lbl, state_col) = match pf.health() {
-                PagefileHealth::Ok => (TEAL, "OK (32 GB+)", TEAL),
-                PagefileHealth::PendingReboot => (AMBER, "Restart Windows", AMBER),
-                PagefileHealth::Low => (AMBER, "Below 32 GB", AMBER),
+                PagefileHealth::Ok => (TEAL, "正常（32 GB+）", TEAL),
+                PagefileHealth::PendingReboot => (AMBER, "重启 Windows", AMBER),
+                PagefileHealth::Low => (AMBER, "低于 32 GB", AMBER),
             };
-            meta.push(("STATUS", state_lbl.into(), state_col));
-            meta.push(("ACTIVE PAGEFILE", pf.live_gb_text(), live_col));
-            meta.push(("CONFIGURED", pf.configured_text(), SUBTEXT));
-            meta.push(("INSTALLED RAM", pagefile::fmt_gb(pf.phys_mb), SUBTEXT));
-            meta.push(("RECOMMENDED", "32 \u{2013} 48 GB".into(), TEAL));
-            meta.push(("FREE SPACE", format!("{} on {}", pagefile::fmt_gb(pf.free_mb), pf.drive), SUBTEXT));
+            meta.push(("状态", state_lbl.into(), state_col));
+            meta.push(("当前页面文件", pf.live_gb_text(), live_col));
+            meta.push(("已配置", pf.configured_text(), SUBTEXT));
+            meta.push(("已安装内存", pagefile::fmt_gb(pf.phys_mb), SUBTEXT));
+            meta.push(("建议", "32 – 48 GB".into(), TEAL));
+            meta.push(("可用空间", format!("{}（{}）", pagefile::fmt_gb(pf.free_mb), pf.drive), SUBTEXT));
         }
         What::ToolsLogs => {
-            meta.push(("LOGGING", if s.choices.log { "Enabled (Write a log)".into() } else { "Off (Performance tab)".into() }, if s.choices.log { TEAL } else { AMBER }));
-            meta.push(("FOLDER", "%LOCALAPPDATA%\\revictory\\logs".into(), SUBTEXT));
+            meta.push(("日志", if s.choices.log { "已启用（写入日志）".into() } else { "关闭（性能页）".into() }, if s.choices.log { TEAL } else { AMBER }));
+            meta.push(("文件夹", "%LOCALAPPDATA%\\revictory\\logs".into(), SUBTEXT));
         }
         What::Browse | What::Prepare | What::Shaders | What::Warm | What::WarmAll => {
             let found = Path::new(&s.choices.exe).is_file();
@@ -1078,7 +1309,7 @@ fn draw_inspector(c: &Canvas, s: &State, active_idx: Option<usize>) {
     }
 
     if wgt.kind == Kind::Step {
-        let (all, at) = values(wgt.what, &s.choices);
+        let (all, at) = values_for(wgt.what, &s.choices, &s.profiles);
         if let Some(cur) = all.get(at) {
             meta.push(("当前", cur.clone(), INK));
         }
@@ -1112,8 +1343,8 @@ fn draw_settings_stage(c: &Canvas, s: &State) {
     // Section headings & native EDIT frames per tab.
     match s.tab {
         Tab::Graphics => {
-            c.text("升采样与帧生成", [42, 74, 640, 22], 13, 700, INK, LINE);
-            c.text("显示与主机", [42, 290, 640, 22], 13, 700, INK, LINE);
+            c.text("升采样与帧生成", [42, 60, 640, 20], 13, 700, INK, LINE);
+            c.text("显示与主机", [42, 248, 640, 20], 13, 700, INK, LINE);
         }
         Tab::Performance => {
             c.text("渲染与流式计算", [42, 62, 640, 20], 13, 700, INK, LINE);
@@ -1138,14 +1369,25 @@ fn draw_settings_stage(c: &Canvas, s: &State) {
             }
         }
         Tab::Tools => {
-            c.text("游戏可执行文件", [42, 74, 640, 22], 13, 700, INK, LINE);
-            c.round_argb([42, 106, 518, 40], 3, 0xff00_0000 | FIELD_RGB);
-            c.stroke_round_argb([42, 106, 518, 40], 3, 1.0, BORDER_CRISP_ARGB);
-            c.text("启动前", [42, 170, 640, 22], 13, 700, INK, LINE);
-            c.text("着色器与管线缓存", [42, 306, 260, 22], 13, 700, INK, LINE);
+            c.text("游戏可执行文件", [42, 60, 640, 20], 13, 700, INK, LINE);
+            c.round_argb([42, 84, 518, 36], 3, 0xff00_0000 | FIELD_RGB);
+            c.stroke_round_argb([42, 84, 518, 36], 3, 1.0, BORDER_CRISP_ARGB);
+            c.text("存档配置档", [42, 134, 240, 20], 13, 700, INK, LINE);
+            let prof_summary = match active_profile(&s.choices, &s.profiles) {
+                Some(p) => format!(
+                    "{} 个配置档  \u{00b7}  {}",
+                    s.profiles.len(),
+                    profiles::format_size(p.bytes)
+                ),
+                None => "1 个配置档".to_owned(),
+            };
+            let prof_col = if profiles::is_default_name(&s.choices.save_profile) { TEAL } else { ROSE };
+            c.text(&prof_summary, [286, 134, 396, 20], 12, 600, prof_col, LINE | DT_RIGHT);
+            c.text("启动前", [42, 248, 640, 20], 13, 700, INK, LINE);
+            c.text("着色器与管线缓存", [42, 362, 260, 20], 13, 700, INK, LINE);
             let (summary, scol) = cache_summary(s.cache);
-            c.text(&summary, [306, 306, 376, 22], 12, 600, scol, LINE | DT_RIGHT);
-            c.text("诊断", [42, 408, 640, 22], 13, 700, INK, LINE);
+            c.text(&summary, [306, 362, 376, 20], 12, 600, scol, LINE | DT_RIGHT);
+            c.text("诊断", [42, 444, 640, 20], 13, 700, INK, LINE);
         }
         Tab::Home => return,
     }
@@ -1184,7 +1426,7 @@ fn draw_settings_stage(c: &Canvas, s: &State) {
                 };
                 c.text(w.label, [x + 12, y, 210, h], 14, if highlighted { 600 } else { 400 }, label_col, LINE);
 
-                let (all, at) = values(w.what, &s.choices);
+                let (all, at) = values_for(w.what, &s.choices, &s.profiles);
                 let value = all.get(at).map_or("", String::as_str);
                 let count = format!("{} / {}", at + 1, all.len().max(1));
 
@@ -1349,28 +1591,41 @@ fn draw_bottom_bar(c: &Canvas, s: &State) {
                 gpu_accent(s.gpu.as_ref())
             };
             let gpu_badge = (gpu_label, gpu_col, if gpu_label.len() > 4 { 66 } else { 52 });
-            let mut badges: Vec<(&str, u32, i32)> = vec![
-                cache_badge,
-                if s.choices.safe() { ("安全模式", AMBER, 80) } else { ("快速模式", TEAL, 80) },
-                if s.choices.prepare {
-                    ("自动预热", ROSE, 84)
-                } else if s.choices.log {
-                    ("日志开", SUBTEXT, 68)
+            let mut badges: Vec<(String, u32, i32)> = vec![
+                (cache_badge.0.to_owned(), cache_badge.1, cache_badge.2),
+                if s.choices.safe() {
+                    ("安全模式".to_owned(), AMBER, 80)
                 } else {
-                    ("日志关", FAINT, 72)
+                    ("快速模式".to_owned(), TEAL, 80)
                 },
-                gpu_badge,
+                if s.choices.prepare {
+                    ("自动预热".to_owned(), ROSE, 84)
+                } else if s.choices.log {
+                    ("日志开".to_owned(), SUBTEXT, 68)
+                } else {
+                    ("日志关".to_owned(), FAINT, 72)
+                },
+                (gpu_badge.0.to_owned(), gpu_badge.1, gpu_badge.2),
             ];
+            if !profiles::is_default_name(&s.choices.save_profile) {
+                let mut label = format!("存档：{}", s.choices.save_profile.trim().to_ascii_uppercase());
+                if label.len() > 18 {
+                    label.truncate(17);
+                    label.push('\u{2026}');
+                }
+                let bw = (label.len() as i32 * 6 + 18).clamp(76, 138);
+                badges.push((label, ROSE, bw));
+            }
             match s.pagefile.health() {
-                PagefileHealth::Low => badges.push(("PAGEFILE <32GB", AMBER, 108)),
-                PagefileHealth::PendingReboot => badges.push(("REBOOT NEEDED", AMBER, 106)),
+                PagefileHealth::Low => badges.push(("页面文件 <32GB".to_owned(), AMBER, 108)),
+                PagefileHealth::PendingReboot => badges.push(("需要重启".to_owned(), AMBER, 106)),
                 PagefileHealth::Ok => {}
             }
             for (label, col, bw) in badges {
                 let chip = [cx, row1_y + 1, bw, 20];
                 c.round_argb(chip, 3, 0x2200_0000 | col);
                 c.stroke_round_argb(chip, 3, 1.0, 0x5500_0000 | col);
-                c.text(label, chip, 10, 700, col, LINE | DT_CENTER);
+                c.text(&label, chip, 10, 700, col, LINE | DT_CENTER);
                 cx += bw + 8;
             }
 
@@ -1650,7 +1905,7 @@ fn show(window: HWND, c: Choices) {
 
 fn browse(window: HWND) {
     let mut file = vec![0u16; 1024];
-    let filter = wide(&format!("游戏 ({TITLE})\0{TITLE}\0程序\0*.exe\0"));
+    let filter = wide(&format!("The game ({TITLE})\0{TITLE}\0Programs\0*.exe\0"));
     let mut dialog = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: window,
@@ -1671,6 +1926,7 @@ fn browse(window: HWND) {
                 s.status = "就绪。".to_owned();
             }
         });
+        refresh_profiles(window);
         again(window);
     }
 }
@@ -1737,9 +1993,9 @@ fn pressed(window: HWND, n: usize, x: i32, back: bool) {
                 s.choices.apply_vendor_defaults(next.vendor);
                 let vram_gb = (next.vram_mb + 512) / 1024;
                 s.status = if vram_gb > 0 {
-                    format!("Selected GPU: {} ({vram_gb} GB) — vendor defaults applied.", next.name)
+                    format!("已选择显卡：{}（{vram_gb} GB）—— 已应用厂商默认设置。", next.name)
                 } else {
-                    format!("Selected GPU: {} — vendor defaults applied.", next.name)
+                    format!("已选择显卡：{} —— 已应用厂商默认设置。", next.name)
                 };
                 Some(s.choices.clone())
             })
@@ -1797,12 +2053,28 @@ fn pressed(window: HWND, n: usize, x: i32, back: bool) {
             // Clicking the left arrow (`‹`) steps back; clicking the right arrow (`›`) or value steps forward.
             let left_arrow = x >= w.at[0] + w.at[2] - 50 && x < w.at[0] + w.at[2] - 26;
             let back = back || left_arrow;
-            with(|s| {
+            let save_now = with(|s| {
                 s.selected = Some(n);
-                let (all, at) = values(w.what, &s.choices);
+                let (all, at) = values_for(w.what, &s.choices, &s.profiles);
                 let len = all.len().max(1);
-                choose(w.what, if back { (at + len - 1) % len } else { (at + 1) % len }, &mut s.choices);
-            });
+                choose_for(
+                    w.what,
+                    if back { (at + len - 1) % len } else { (at + 1) % len },
+                    &mut s.choices,
+                    &s.profiles,
+                );
+                if w.what == What::SaveProfile {
+                    let active = profiles::display_name(&s.choices.save_profile);
+                    s.status = format!("当前存档配置档：{active}");
+                    Some(s.choices.clone())
+                } else {
+                    None
+                }
+            })
+            .flatten();
+            if let Some(c) = save_now {
+                let _ = keep(&c);
+            }
         }
         Kind::Switch => {
             with(|s| {
@@ -1820,19 +2092,12 @@ fn pressed(window: HWND, n: usize, x: i32, back: bool) {
     again(window);
 }
 
-fn open_logs_folder(window: HWND) {
-    let logs = match home() {
-        Result::Ok(h) => h.join("logs"),
-        Err(e) => {
-            say(window, &format!("Could not locate the logs folder: {e:#}"));
-            return;
-        }
-    };
-    if let Err(e) = std::fs::create_dir_all(&logs) {
-        say(window, &format!("Could not create logs folder {}: {e:#}", logs.display()));
+fn open_folder_in_explorer(window: HWND, dir: &Path, label: &str) {
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        say(window, &format!("无法创建{label}文件夹 {}：{e:#}", dir.display()));
         return;
     }
-    let path = logs.to_string_lossy().replace('/', "\\");
+    let path = dir.to_string_lossy().replace('/', "\\");
     let path = path.strip_prefix(r"\\?\").unwrap_or(&path);
     let verb = wide("open");
     let target = wide(path);
@@ -1842,22 +2107,276 @@ fn open_logs_folder(window: HWND) {
         ShellExecuteW(window, verb.as_ptr(), target.as_ptr(), null(), null(), SW_SHOWNORMAL) as isize
     };
     if rc > 32 {
-        status(window, &format!("Opened logs folder: {path}"));
+        status(window, &format!("已打开{label}文件夹：{path}"));
         return;
     }
     match std::process::Command::new("explorer.exe").arg(path).spawn() {
-        Result::Ok(_) => status(window, &format!("Opened logs folder: {path}")),
-        Err(e) => say(window, &format!("Could not open logs folder ({path}): ShellExecuteW={rc}, explorer={e}")),
+        Result::Ok(_) => status(window, &format!("已打开{label}文件夹：{path}")),
+        Err(e) => say(window, &format!("无法打开{label}文件夹（{path}）：ShellExecuteW={rc}，explorer={e}")),
     }
+}
+
+fn open_logs_folder(window: HWND) {
+    let logs = match home() {
+        Result::Ok(h) => h.join("日志"),
+        Err(e) => {
+            say(window, &format!("找不到日志文件夹：{e:#}"));
+            return;
+        }
+    };
+    open_folder_in_explorer(window, &logs, "日志");
+}
+
+fn refresh_profiles(window: HWND) {
+    let exe = with(|s| s.choices.exe.clone()).unwrap_or_default();
+    let (title_dir, list) = load_save_profiles(&exe);
+    with(|s| {
+        s.title_data_dir = title_dir;
+        // If the previously selected custom profile no longer exists on disk, fall back to Default.
+        if !profiles::is_default_name(&s.choices.save_profile)
+            && !list.iter().any(|p| p.name.eq_ignore_ascii_case(&s.choices.save_profile))
+        {
+            s.choices.save_profile.clear();
+        }
+        s.profiles = list;
+    });
+    again(window);
+}
+
+fn require_title_data_dir(window: HWND) -> Option<PathBuf> {
+    refresh_profiles(window);
+    let dir = with(|s| s.title_data_dir.clone()).flatten();
+    if dir.is_none() {
+        say(
+            window,
+            &format!("请先定位 {TITLE}，ReVIctory 才能知道要管理哪个游戏的存档文件夹。"),
+        );
+    }
+    dir
+}
+
+fn create_save_profile(window: HWND, duplicate: bool) {
+    let Some(title_dir) = require_title_data_dir(window) else { return };
+    let (existing, active_name) = with(|s| {
+        let names = s.profiles.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+        let active = profiles::display_name(&s.choices.save_profile);
+        (names, active)
+    })
+    .unwrap_or_else(|| (Vec::new(), profiles::DEFAULT_NAME.to_owned()));
+
+    let (title, subtitle, initial, copy_label, copy_default) = if duplicate {
+        let suggested = {
+            let base = if active_name.len() + 5 <= profiles::MAX_NAME_LEN {
+                format!("{active_name} Copy")
+            } else {
+                "Profile Copy".to_owned()
+            };
+            if existing.iter().any(|p| p.eq_ignore_ascii_case(&base)) {
+                String::new()
+            } else {
+                base
+            }
+        };
+        (
+            "复制存档配置档",
+            format!("把“{active_name}”的全部存档复制到新配置档："),
+            suggested,
+            None,
+            true,
+        )
+    } else {
+        (
+            "新建存档配置档",
+            "创建独立存档配置档（默认档存档保持不变）：".to_owned(),
+            String::new(),
+            Some(format!("复制当前存档（来自“{active_name}”）")),
+            false,
+        )
+    };
+
+    let Some(res) = profile_dialog::prompt(
+        window,
+        title,
+        &subtitle,
+        &initial,
+        existing,
+        copy_label.as_deref(),
+        copy_default,
+        "创建",
+    ) else {
+        return;
+    };
+
+    let copy_from = (duplicate || res.copy_current).then_some(active_name.as_str());
+    match profiles::create(&title_dir, &res.name, copy_from) {
+        Result::Ok(created) => {
+            let saved = with(|s| {
+                s.choices.save_profile = created.name.clone();
+                s.status = if copy_from.is_some() {
+                    format!("已创建“{}”（复制自“{active_name}”）。", created.name)
+                } else {
+                    format!("已创建空存档配置档“{}”。", created.name)
+                };
+                s.choices.clone()
+            });
+            refresh_profiles(window);
+            if let Some(c) = saved {
+                let _ = keep(&c);
+            }
+        }
+        Err(e) => say(window, &e),
+    }
+}
+
+fn rename_save_profile(window: HWND) {
+    let Some(title_dir) = require_title_data_dir(window) else { return };
+    let (active_name, existing) = with(|s| {
+        let active = profiles::display_name(&s.choices.save_profile);
+        let others: Vec<String> = s
+            .profiles
+            .iter()
+            .filter(|p| !p.name.eq_ignore_ascii_case(&active))
+            .map(|p| p.name.clone())
+            .collect();
+        (active, others)
+    })
+    .unwrap_or_else(|| (profiles::DEFAULT_NAME.to_owned(), Vec::new()));
+
+    if profiles::is_default_name(&active_name) {
+        say(window, "默认配置档受保护，无法重命名。");
+        return;
+    }
+
+    let subtitle = format!("输入存档配置档“{active_name}”的新名称：");
+    let Some(res) = profile_dialog::prompt(
+        window,
+        "重命名存档配置档",
+        &subtitle,
+        &active_name,
+        existing,
+        None,
+        false,
+        "重命名",
+    ) else {
+        return;
+    };
+
+    if res.name == active_name {
+        return;
+    }
+
+    match profiles::rename(&title_dir, &active_name, &res.name) {
+        Result::Ok(renamed) => {
+            let saved = with(|s| {
+                s.choices.save_profile = renamed.name.clone();
+                s.status = format!("已将存档配置档“{active_name}”重命名为“{}”。", renamed.name);
+                s.choices.clone()
+            });
+            refresh_profiles(window);
+            if let Some(c) = saved {
+                let _ = keep(&c);
+            }
+        }
+        Err(e) => say(window, &e),
+    }
+}
+
+fn delete_save_profile(window: HWND) {
+    let Some(title_dir) = require_title_data_dir(window) else { return };
+    let (active_name, detail) = with(|s| {
+        let name = profiles::display_name(&s.choices.save_profile);
+        let detail = active_profile(&s.choices, &s.profiles).map(|p| {
+            if p.files == 0 {
+                "空".to_owned()
+            } else {
+                format!("{}，{} 个文件", profiles::format_size(p.bytes), p.files)
+            }
+        });
+        (name, detail.unwrap_or_default())
+    })
+    .unwrap_or_else(|| (profiles::DEFAULT_NAME.to_owned(), String::new()));
+
+    if profiles::is_default_name(&active_name) {
+        say(window, "默认配置档受保护，无法删除。");
+        return;
+    }
+
+    let prompt = format!(
+        "永久删除存档配置档“{active_name}”（{detail}）？\n\n\
+         默认档存档和其他所有配置档不会受到影响。"
+    );
+    // SAFETY: standard Win32 Yes/No confirmation box over our window.
+    let answer = unsafe {
+        MessageBoxW(
+            window,
+            wide(&prompt).as_ptr(),
+            wide("删除存档配置档").as_ptr(),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        )
+    };
+    if answer != IDYES {
+        return;
+    }
+
+    match profiles::delete(&title_dir, &active_name) {
+        Result::Ok(()) => {
+            let saved = with(|s| {
+                s.choices.save_profile.clear();
+                s.status = format!("已删除存档配置档“{active_name}”，已切换到默认档。");
+                s.choices.clone()
+            });
+            refresh_profiles(window);
+            if let Some(c) = saved {
+                let _ = keep(&c);
+            }
+        }
+        Err(e) => say(window, &e),
+    }
+}
+
+fn open_profile_folder(window: HWND) {
+    let Some(title_dir) = require_title_data_dir(window) else { return };
+    let active = with(|s| s.choices.save_profile.clone()).unwrap_or_default();
+    let dir = profiles::saves_dir_for(&title_dir, &active);
+    let label = format!("{} 存档配置档", profiles::display_name(&active));
+    open_folder_in_explorer(window, &dir, &label);
 }
 
 fn act(window: HWND, what: What) {
     let jobs = match what {
         What::Browse => return browse(window),
+        What::ProfileNew => {
+            create_save_profile(window, false);
+            return;
+        }
+        What::ProfileDuplicate => {
+            create_save_profile(window, true);
+            return;
+        }
+        What::ProfileRename => {
+            rename_save_profile(window);
+            return;
+        }
+        What::ProfileDelete => {
+            delete_save_profile(window);
+            return;
+        }
+        What::ProfileFolder => {
+            open_profile_folder(window);
+            return;
+        }
         What::Defaults => {
             let cur = chosen(window);
             let vendor = with(|s| s.gpu.as_ref().map(|g| g.vendor)).flatten();
-            show(window, Choices { exe: cur.exe, adapter: cur.adapter, ..Choices::default_for(vendor) });
+            show(
+                window,
+                Choices {
+                    exe: cur.exe,
+                    adapter: cur.adapter,
+                    save_profile: cur.save_profile,
+                    ..Choices::default_for(vendor)
+                },
+            );
             refresh_cache(window);
             return;
         }
@@ -2010,12 +2529,12 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             }
         }
         WM_COMMAND if (w >> 16) as u32 == EN_CHANGE => {
-            // Keep bottom bar status live as the user edits the game path.
+            // Keep bottom bar status and save profile discovery live as the user edits the game path.
             let id = (w & 0xffff) as i32;
             if id == EXE {
                 let exe = text(window, EXE);
                 with(|s| s.choices.exe = exe.trim().trim_matches('"').to_owned());
-                again(window);
+                refresh_profiles(window);
             }
             0
         }
@@ -2044,6 +2563,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         DONE => {
             let (code, play) = (w as u32, l == Job::Play as LPARAM);
             show(window, kept());
+            refresh_profiles(window);
             refresh_cache(window);
             // SAFETY: our window.
             unsafe {
@@ -2061,9 +2581,9 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         WM_CLOSE => {
             if BUSY.load(Ordering::Acquire) {
                 let msg = if with(|s| s.progress.is_some()).unwrap_or(false) {
-                    "正在编译着色器或管线。请先点“取消”，或等它完成。"
+                    "着色器或管线构建正在进行。请先点击“取消”，或等待完成。"
                 } else {
-                    "等正在运行的任务结束（或关掉它的窗口）。"
+                    "请等待当前任务结束（或关闭它的窗口）。"
                 };
                 say(window, msg);
                 return 0;
@@ -2086,7 +2606,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
 /// The two editable fields (shown only on the tab that owns them).
 fn edits(window: HWND) {
     for (id, [x, y, w, h], size, hint) in [
-        (EXE, [54, 117, 494, 18], 14, "game_scarlett_master.exe"),
+        (EXE, [54, 93, 494, 18], 14, "game_scarlett_master.exe"),
         (EXTRA, [54, 456, 616, 18], 13, "VICTORY_NAME=value; VICTORY_OTHER=value"),
     ] {
         // SAFETY: a control in our window, with a font for the process's life.
@@ -2128,11 +2648,17 @@ pub(super) fn run() -> Result<()> {
         DPI.store(GetDpiForSystem().max(96), Ordering::Relaxed);
         anyhow::ensure!(GdiplusStartup(&mut token, &startup, null_mut()) == Ok, "GDI+ 无法启动");
     }
-    let first = kept();
+    let mut first = kept();
+    let (title_data_dir, profiles) = load_save_profiles(&first.exe);
+    if !profiles::is_default_name(&first.save_profile)
+        && !profiles.iter().any(|p| p.name.eq_ignore_ascii_case(&first.save_profile))
+    {
+        first.save_profile.clear();
+    }
     let gpus = detected_gpus().to_vec();
     let gpu = selected_gpu(&first.adapter);
     let pf = pagefile::probe();
-    let ready = if first.exe.is_empty() { "先选择游戏可执行文件。" } else { "就绪。" };
+    let ready = if first.exe.is_empty() { "请选择游戏程序以开始。" } else { "就绪。" };
     *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(State {
         choices: first.clone(),
         tab: Tab::Home,
@@ -2144,6 +2670,8 @@ pub(super) fn run() -> Result<()> {
         gpu,
         gpus,
         pagefile: pf,
+        title_data_dir,
+        profiles,
     });
     let class = wide("ReVIctoryLauncher");
     // SAFETY: a window class and frameless launcher window; messages are handled on this thread.
@@ -2156,7 +2684,7 @@ pub(super) fn run() -> Result<()> {
             lpszClassName: class.as_ptr(),
             ..Default::default()
         };
-        anyhow::ensure!(RegisterClassW(&description) != 0, "启动器窗口类注册失败");
+        anyhow::ensure!(RegisterClassW(&description) != 0, "the launcher's window class was refused");
         let style = WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU | WS_CLIPCHILDREN;
         let (w, h) = (px(WIDTH), px(HEIGHT));
         let x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2;
@@ -2164,7 +2692,7 @@ pub(super) fn run() -> Result<()> {
         let name = wide("ReVIctory");
         let window =
             CreateWindowExW(0, class.as_ptr(), name.as_ptr(), style, x, y, w, h, null_mut(), null_mut(), instance, null());
-        anyhow::ensure!(!window.is_null(), "启动器窗口创建失败");
+        anyhow::ensure!(!window.is_null(), "the launcher's window could not be made");
         // Windows 11 rounded corners + dark dusk-plum border.
         let corner_round = 2i32; // DWMWCP_ROUND
         let border = colour(0x4a2968);
@@ -2214,7 +2742,7 @@ mod tests {
                 tab,
                 hot: None,
                 selected: None,
-                status: "Ready.".into(),
+                status: "就绪。".into(),
                 cache: CacheHealth::Checking,
                 progress: None,
                 gpu: Some(AdapterInfo {
@@ -2226,6 +2754,8 @@ mod tests {
                 }),
                 gpus: Vec::new(),
                 pagefile: low_pf.clone(),
+                title_data_dir: None,
+                profiles: Vec::new(),
             };
             let visible: Vec<(usize, &Widget)> = WIDGETS
                 .iter()
@@ -2254,6 +2784,7 @@ mod tests {
             What::Fsr,
             What::FsrVersion,
             What::FramegenVersion,
+            What::Resolution,
             What::Cap,
             What::Console,
             What::Inplace,
@@ -2265,6 +2796,16 @@ mod tests {
                 assert_eq!(values(what, &c).1, at, "{what:?}");
             }
         }
+        // Selecting an ultrawide preset turns on the Hor+ ultrawide patch automatically;
+        // returning to default 4K (index 0) turns it back off.
+        let uw_idx = OUTPUT_RESOLUTIONS.iter().position(|(k, _)| *k == "3440x1440").unwrap();
+        choose(What::Resolution, uw_idx, &mut c);
+        assert!(c.ultrawide);
+        choose(What::Resolution, 0, &mut c);
+        assert!(!c.ultrawide);
+        // Custom resolution written manually is shown cleanly.
+        c.output = "3000x2000".into();
+        assert_eq!(values(What::Resolution, &c).0.last().unwrap(), "3000x2000 (Custom)");
         // One of the menu's own is shown, and left by the next press.
         c.cap = "20.000".into();
         assert_eq!(values(What::Cap, &c).0.last().unwrap(), "50 fps");
@@ -2368,13 +2909,34 @@ mod tests {
             free_mb: 120_000,
         };
 
+        let sample_profiles = vec![
+            ProfileInfo {
+                name: "Default".into(),
+                gamertag: "Player".into(),
+                is_default: true,
+                saves_dir: PathBuf::from(r"C:\Data\7952987A\saves"),
+                bytes: 14_800_000,
+                files: 18,
+                modified_secs: None,
+            },
+            ProfileInfo {
+                name: "Testing".into(),
+                gamertag: "Testing".into(),
+                is_default: false,
+                saves_dir: PathBuf::from(r"C:\Data\7952987A\save-profiles\Testing"),
+                bytes: 0,
+                files: 0,
+                modified_secs: None,
+            },
+        ];
+
         for tab in Tab::ALL {
             let state = State {
                 choices: sample.clone(),
                 tab,
                 hot: None,
                 selected: first_inspectable(tab),
-                status: "Ready.".into(),
+                status: "就绪。".into(),
                 cache: CacheHealth::Warm(crate::launcher::CacheCounts {
                     shaders_fresh: true,
                     shaders_any: true,
@@ -2388,6 +2950,8 @@ mod tests {
                 gpu: amd_gpu.clone(),
                 gpus: vec![amd_gpu.clone().unwrap(), nv_gpu.clone().unwrap()],
                 pagefile: pf_ok.clone(),
+                title_data_dir: Some(PathBuf::from(r"C:\Data\7952987A")),
+                profiles: sample_profiles.clone(),
             };
             // SAFETY: render into a 32-bit DIB section via our exact `draw()` path.
             unsafe {
@@ -2441,7 +3005,7 @@ mod tests {
                 tab: Tab::Tools,
                 hot: None,
                 selected: WIDGETS.iter().position(|w| w.what == What::ToolsPagefile),
-                status: "Ready.".into(),
+                status: "就绪。".into(),
                 cache: CacheHealth::NeedsWork(crate::launcher::CacheCounts {
                     shaders_fresh: false,
                     shaders_any: true,
@@ -2455,16 +3019,19 @@ mod tests {
                 gpu: amd_gpu.clone(),
                 gpus: Vec::new(),
                 pagefile: pf_low.clone(),
+                title_data_dir: None,
+                profiles: sample_profiles.clone(),
             },
             State {
                 choices: Choices {
                     exe: std::env::current_exe().unwrap().to_string_lossy().into_owned(),
+                    save_profile: "Testing".into(),
                     ..sample.clone()
                 },
                 tab: Tab::Home,
                 hot: None,
                 selected: None,
-                status: "Ready.".into(),
+                status: "就绪。".into(),
                 cache: CacheHealth::Warm(crate::launcher::CacheCounts {
                     shaders_fresh: true,
                     shaders_any: true,
@@ -2478,6 +3045,8 @@ mod tests {
                 gpu: amd_gpu,
                 gpus: Vec::new(),
                 pagefile: pf_low,
+                title_data_dir: None,
+                profiles: sample_profiles.clone(),
             },
             State {
                 choices: Choices {
@@ -2487,12 +3056,14 @@ mod tests {
                 tab: Tab::Home,
                 hot: None,
                 selected: None,
-                status: "Ready.".into(),
+                status: "就绪。".into(),
                 cache: CacheHealth::Cold,
                 progress: None,
                 gpu: nv_gpu.clone(),
                 gpus: vec![nv_gpu.clone().unwrap()],
                 pagefile: pf_ok.clone(),
+                title_data_dir: None,
+                profiles: sample_profiles.clone(),
             },
             State {
                 choices: Choices {
@@ -2502,7 +3073,7 @@ mod tests {
                 tab: Tab::Performance,
                 hot: None,
                 selected: first_inspectable(Tab::Performance),
-                status: "Ready.".into(),
+                status: "就绪。".into(),
                 cache: CacheHealth::Warm(crate::launcher::CacheCounts {
                     shaders_fresh: true,
                     shaders_any: true,
@@ -2516,6 +3087,8 @@ mod tests {
                 gpu: nv_gpu.clone(),
                 gpus: vec![nv_gpu.clone().unwrap()],
                 pagefile: pf_ok.clone(),
+                title_data_dir: None,
+                profiles: sample_profiles.clone(),
             },
             State {
                 choices: Choices {
@@ -2527,7 +3100,7 @@ mod tests {
                 tab: Tab::Graphics,
                 hot: None,
                 selected: WIDGETS.iter().position(|w| w.what == What::FramegenVersion),
-                status: "Ready.".into(),
+                status: "就绪。".into(),
                 cache: CacheHealth::Warm(crate::launcher::CacheCounts {
                     shaders_fresh: true,
                     shaders_any: true,
@@ -2541,6 +3114,8 @@ mod tests {
                 gpu: nv_gpu.clone(),
                 gpus: vec![nv_gpu.clone().unwrap()],
                 pagefile: pf_ok.clone(),
+                title_data_dir: None,
+                profiles: sample_profiles.clone(),
             },
             State {
                 choices: sample,
@@ -2560,6 +3135,8 @@ mod tests {
                 gpu: nv_gpu,
                 gpus: Vec::new(),
                 pagefile: pf_ok,
+                title_data_dir: None,
+                profiles: sample_profiles,
             },
         ]
         .into_iter()

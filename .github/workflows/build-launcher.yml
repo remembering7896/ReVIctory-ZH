@@ -53,10 +53,10 @@ jobs:
           Copy-Item 'target\release\victory.exe' $out -Force
           Copy-Item 'README.md', '汉化说明.md' $out -Force -ErrorAction SilentlyContinue
           @"
-          ReVIctory v0.2.0 简体中文汉化版
+          ReVIctory v0.3.0 简体中文汉化版
           启动器：victory.exe（不带参数双击）
           构建时间：$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
-          上游：ReTerryDavis/ReVIctory 631b2ed
+          上游：ReTerryDavis/ReVIctory ea330ad
           "@ | Set-Content (Join-Path $out '编译信息.txt') -Encoding utf8
           Compress-Archive -Path "$out\*" -DestinationPath 'ReVIctory-ZH-win64.zip' -Force
           Get-Item 'ReVIctory-ZH-win64.zip' | Select-Object Name, Length

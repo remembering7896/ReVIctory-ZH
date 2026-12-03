@@ -1,8 +1,10 @@
 # ReVIctory 简体中文汉化版
 
-本仓库基于 [ReTerryDavis/ReVIctory](https://github.com/ReTerryDavis/ReVIctory) 上游 `631b2ed`，包含启动器、游戏内 F1 全屏菜单与 v0.2 设置项的简体中文汉化。
+本仓库基于 [ReTerryDavis/ReVIctory](https://github.com/ReTerryDavis/ReVIctory) 上游 `ea330ad`（v0.3.0），包含启动器、游戏内 F1 全屏菜单、存档配置档/账号选择器与 v0.3 设置项的简体中文汉化。
 
 > 为控制仓库体积，未包含 `bin/` 下约 197 MB 的 FidelityFX / Streamline 预编译 DLL。编译时脚本或工作流会自动从上游补齐。
+
+> **v0.3.0 汉化已同步上游 `ea330ad`**：新增存档配置档、游戏内账号选择器、自定义/超宽屏输出分辨率等界面的中文。
 
 汉化细节见 [汉化说明.md](汉化说明.md)。
 
