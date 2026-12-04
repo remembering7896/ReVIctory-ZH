@@ -328,10 +328,222 @@ pub(crate) static TEXTURE_NO_WAIT: LiveBool =
     LiveBool::new("VICTORY_TEXTURE_NO_WAIT", || std::env::var_os("VICTORY_TEXTURE_NO_WAIT").is_some_and(|v| v == "1"));
 pub(crate) static TEXTURE_HOT: LiveBool =
     LiveBool::new("VICTORY_TEXTURE_HOT", || std::env::var_os("VICTORY_TEXTURE_HOT").is_none_or(|v| v != "0"));
-/// The overlay's size (`VICTORY_OVERLAY_SCALE`).
+/// The overlay's size (`VICTORY_OVERLAY_SCALE` if set; else saved `overlay_scale`; default 1.0).
 pub(crate) static OVERLAY_SCALE: LiveF32 = LiveF32::new("VICTORY_OVERLAY_SCALE", || {
-    env_f32("VICTORY_OVERLAY_SCALE").filter(|v| (0.25..=4.0).contains(v)).unwrap_or(1.0)
+    env_f32("VICTORY_OVERLAY_SCALE")
+        .or_else(|| crate::overlay::saved("overlay_scale")?.parse::<f32>().ok().filter(|v| v.is_finite()))
+        .filter(|v| (0.5..=3.0).contains(v))
+        .unwrap_or(1.0)
 });
+
+pub(crate) fn overlay_scale_changed() {
+    crate::overlay::save("overlay_scale", &format!("{:.2}", OVERLAY_SCALE.get()));
+}
+
+/// F3 HUD background/scrim opacity (`VICTORY_HUD_OPACITY` or saved `hud_opacity`, default 0.85).
+pub(crate) static HUD_OPACITY: LiveF32 = LiveF32::new("VICTORY_HUD_OPACITY", || {
+    env_f32("VICTORY_HUD_OPACITY")
+        .or_else(|| crate::overlay::saved("hud_opacity")?.parse::<f32>().ok().filter(|v| v.is_finite()))
+        .filter(|v| (0.35..=1.0).contains(v))
+        .unwrap_or(0.85)
+});
+
+pub(crate) fn hud_opacity_changed() {
+    crate::overlay::save("hud_opacity", &format!("{:.2}", HUD_OPACITY.get()));
+}
+
+/// F3 HUD: show live frame-time sparkline graph (default on).
+pub(crate) static HUD_SHOW_GRAPH: LiveBool =
+    LiveBool::new("VICTORY_HUD_GRAPH", || postfx_env_or_saved("VICTORY_HUD_GRAPH", "hud_graph"));
+
+fn hud_graph_changed() {
+    crate::overlay::save("hud_graph", if HUD_SHOW_GRAPH.get() { "1" } else { "0" });
+}
+
+/// F3 HUD: show CPU load and system RAM usage (default on).
+pub(crate) static HUD_SHOW_CPU_RAM: LiveBool =
+    LiveBool::new("VICTORY_HUD_CPU_RAM", || postfx_env_or_saved("VICTORY_HUD_CPU_RAM", "hud_cpu_ram"));
+
+fn hud_cpu_ram_changed() {
+    crate::overlay::save("hud_cpu_ram", if HUD_SHOW_CPU_RAM.get() { "1" } else { "0" });
+}
+
+/// F3 HUD: show translator developer metrics (Submit ms and Late lists; default off).
+pub(crate) static HUD_SHOW_DEV: LiveBool = LiveBool::new("VICTORY_HUD_DEV", || match std::env::var_os("VICTORY_HUD_DEV") {
+    Some(v) => v != "0",
+    None => crate::overlay::saved("hud_dev").is_some_and(|v| v == "1"),
+});
+
+fn hud_dev_changed() {
+    crate::overlay::save("hud_dev", if HUD_SHOW_DEV.get() { "1" } else { "0" });
+}
+
+/// The menu's opt-in Developer Mode tab (`VICTORY_DEV_MODE` if set; else saved
+/// `dev_mode`; off by default). Keeps deep translator, pipeline, lighting
+/// stand-in internals, and diagnostic tools out of the player menu unless needed.
+pub(crate) static DEV_MODE: LiveBool = LiveBool::new("VICTORY_DEV_MODE", || match std::env::var_os("VICTORY_DEV_MODE") {
+    Some(v) => v != "0",
+    None => crate::overlay::saved("dev_mode").is_some_and(|v| v == "1"),
+});
+
+fn dev_mode_changed() {
+    crate::overlay::save("dev_mode", if DEV_MODE.get() { "1" } else { "0" });
+}
+
+/// F3 HUD layout style (saved in `overlay.txt` as `hud_style`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub(crate) enum HudStyle {
+    /// Default: frameless shadow-backed floating text with thin colored accent ticks.
+    Frameless = 0,
+    /// Single-row horizontal glass bar along the top or bottom edge.
+    Ticker = 1,
+    /// Compact frosted Vice Glass vertical card with mini utilization bars.
+    Card = 2,
+    /// Ultra-compact single-line floating FPS & VRAM pill.
+    Pill = 3,
+}
+
+impl HudStyle {
+    pub(crate) const ALL: [HudStyle; 4] = [HudStyle::Frameless, HudStyle::Ticker, HudStyle::Card, HudStyle::Pill];
+
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            HudStyle::Frameless => "frameless",
+            HudStyle::Ticker => "ticker",
+            HudStyle::Card => "card",
+            HudStyle::Pill => "pill",
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            HudStyle::Frameless => "无边框",
+            HudStyle::Ticker => "紧凑条",
+            HudStyle::Card => "遥测卡片",
+            HudStyle::Pill => "紧凑徽章",
+        }
+    }
+
+    fn from_key(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "frameless" => Some(HudStyle::Frameless),
+            "ticker" | "bar" => Some(HudStyle::Ticker),
+            "card" => Some(HudStyle::Card),
+            "pill" | "minimal" => Some(HudStyle::Pill),
+            _ => None,
+        }
+    }
+
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => HudStyle::Ticker,
+            2 => HudStyle::Card,
+            3 => HudStyle::Pill,
+            _ => HudStyle::Frameless,
+        }
+    }
+}
+
+/// F3 HUD anchor corner (saved in `overlay.txt` as `hud_corner`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub(crate) enum HudCorner {
+    TopLeft = 0,
+    TopRight = 1,
+    BottomLeft = 2,
+    BottomRight = 3,
+}
+
+impl HudCorner {
+    pub(crate) const ALL: [HudCorner; 4] =
+        [HudCorner::TopLeft, HudCorner::TopRight, HudCorner::BottomLeft, HudCorner::BottomRight];
+
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            HudCorner::TopLeft => "tl",
+            HudCorner::TopRight => "tr",
+            HudCorner::BottomLeft => "bl",
+            HudCorner::BottomRight => "br",
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            HudCorner::TopLeft => "左上",
+            HudCorner::TopRight => "右上",
+            HudCorner::BottomLeft => "左下",
+            HudCorner::BottomRight => "右下",
+        }
+    }
+
+    fn from_key(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "tl" | "top-left" | "topleft" => Some(HudCorner::TopLeft),
+            "tr" | "top-right" | "topright" => Some(HudCorner::TopRight),
+            "bl" | "bottom-left" | "bottomleft" => Some(HudCorner::BottomLeft),
+            "br" | "bottom-right" | "bottomright" => Some(HudCorner::BottomRight),
+            _ => None,
+        }
+    }
+
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => HudCorner::TopRight,
+            2 => HudCorner::BottomLeft,
+            3 => HudCorner::BottomRight,
+            _ => HudCorner::TopLeft,
+        }
+    }
+}
+
+const HUD_UNINIT: u8 = u8::MAX;
+static HUD_STYLE_STATE: AtomicU8 = AtomicU8::new(HUD_UNINIT);
+static HUD_CORNER_STATE: AtomicU8 = AtomicU8::new(HUD_UNINIT);
+
+pub(crate) fn hud_style() -> HudStyle {
+    let cur = HUD_STYLE_STATE.load(Relaxed);
+    if cur != HUD_UNINIT {
+        return HudStyle::from_u8(cur);
+    }
+    let init = std::env::var("VICTORY_HUD_STYLE")
+        .ok()
+        .and_then(|v| HudStyle::from_key(&v))
+        .or_else(|| crate::overlay::saved("hud_style").and_then(|v| HudStyle::from_key(&v)))
+        .unwrap_or(HudStyle::Frameless);
+    let _ = HUD_STYLE_STATE.compare_exchange(HUD_UNINIT, init as u8, Relaxed, Relaxed);
+    HudStyle::from_u8(HUD_STYLE_STATE.load(Relaxed))
+}
+
+pub(crate) fn set_hud_style(style: HudStyle) {
+    if hud_style() != style {
+        HUD_STYLE_STATE.store(style as u8, Relaxed);
+        crate::overlay::save("hud_style", style.key());
+        tracing::info!("menu: hud_style = {}", style.key());
+    }
+}
+
+pub(crate) fn hud_corner() -> HudCorner {
+    let cur = HUD_CORNER_STATE.load(Relaxed);
+    if cur != HUD_UNINIT {
+        return HudCorner::from_u8(cur);
+    }
+    let init = std::env::var("VICTORY_HUD_CORNER")
+        .ok()
+        .and_then(|v| HudCorner::from_key(&v))
+        .or_else(|| crate::overlay::saved("hud_corner").and_then(|v| HudCorner::from_key(&v)))
+        .unwrap_or(HudCorner::TopLeft);
+    let _ = HUD_CORNER_STATE.compare_exchange(HUD_UNINIT, init as u8, Relaxed, Relaxed);
+    HudCorner::from_u8(HUD_CORNER_STATE.load(Relaxed))
+}
+
+pub(crate) fn set_hud_corner(corner: HudCorner) {
+    if hud_corner() != corner {
+        HUD_CORNER_STATE.store(corner as u8, Relaxed);
+        crate::overlay::save("hud_corner", corner.key());
+        tracing::info!("menu: hud_corner = {}", corner.key());
+    }
+}
 
 /// The startup card (`VICTORY_STARTUP_CARD` if set; else what the menu
 /// saved last; off by default: the user found it in the way). Saved when
@@ -455,228 +667,263 @@ const fn number(value: &'static LiveF32, min: f32, max: f32, decimals: usize, un
 
 /// The switches the menu can change, in the order shown.
 pub(crate) fn entries() -> &'static [Entry] {
-    static ENTRIES: [Entry; 32] = [
+    static ENTRIES: [Entry; 37] = [
         Entry {
-            group: "Lighting",
+            group: "光照",
             label: "间接光",
             description: "用于替代光线追踪间接光：估算值占比，或固定值。0 表示保留游戏原来的输出。F6 / F7 可步进调整。",
             kind: number(&AMBIENT_LEVEL, 0.0, 3.0, 2, "×"),
             apply: None,
         },
         Entry {
-            group: "Lighting",
+            group: "光照",
             label: "真实相机",
             description: "从游戏的视图常量读取每个视图的近裁剪面和垂直视野。关闭时沿用固定的 0.1 m 与 0.45。",
             kind: Kind::Bool(&AMBIENT_CAMERA),
             apply: None,
         },
         Entry {
-            group: "Lighting",
+            group: "光照",
             label: "折痕阴影",
             description: "根据场景深度压暗角落和折痕处的替代光照（F8）。",
             kind: Kind::Bool(&AMBIENT_SHADED),
             apply: None,
         },
         Entry {
-            group: "Lighting",
+            group: "光照",
             label: "折痕强度",
             description: "折痕处的压暗程度。",
             kind: number(&AMBIENT_STRENGTH, 0.0, 3.0, 2, "×"),
             apply: None,
         },
         Entry {
-            group: "Lighting",
+            group: "光照",
             label: "折痕半径",
             description: "在一点周围多远范围内寻找折痕。",
             kind: number(&AMBIENT_RADIUS, 0.05, 3.0, 2, "m"),
             apply: None,
         },
         Entry {
-            group: "Lighting",
+            group: "光照",
             label: "空气辉光上限",
             description: "空气散射的上限，以周围光量的倍数表示（日落时的棕色薄雾）。0 表示保留游戏原值。",
             kind: number(&AMBIENT_AIR, 0.0, 8.0, 2, "×"),
             apply: None,
         },
         Entry {
-            group: "Lighting",
+            group: "光照",
             label: "玻璃与烟雾上限",
             description: "把室内 alpha 光 froxel（玻璃、烟雾、粒子、雾霭）限制为周围光量的这个倍数；室外、窗户和零值不受影响。0 表示保留游戏原值。",
             kind: number(&AMBIENT_ALPHA, 0.0, 8.0, 2, "×"),
             apply: None,
         },
         Entry {
-            group: "Lighting",
+            group: "光照",
             label: "光照稳定时间",
             description: "进出室内时周围光照的跟随速度。0 表示沿用原来的每帧固定比例。",
             kind: number(&AMBIENT_SETTLE_MS, 0.0, 5000.0, 0, "ms"),
             apply: None,
         },
         Entry {
-            group: "Lighting",
+            group: "光照",
             label: "突变阈值",
             description: "周围光量变化超过这个倍数时立即切换，就像进入新房间一样。0 表示从不立即切换。",
             kind: number(&AMBIENT_JUMP, 0.0, 20.0, 1, "×"),
             apply: None,
         },
         Entry {
-            group: "Lighting",
+            group: "光照",
             label: "反射替代",
             description: "没有光线追踪时，室内反射也会显示天空。大于 0 时，表面反射会贴近估算出的反射方向光照（若该方向是天空，则保留游戏原值）。0 表示保留游戏原来的反射。需要间接光估算。",
             kind: number(&REFLECT_LEVEL, 0.0, 3.0, 2, "×"),
             apply: None,
         },
         Entry {
-            group: "Lighting",
+            group: "光照",
             label: "玻璃反射",
             description: "用与不透明反射相同的估算和天空光判定，限制室内玻璃（窗户、挡风玻璃、瓶子）的反射。0 表示保留游戏原值。",
             kind: number(&REFLECT_GLASS, 0.0, 3.0, 2, "×"),
             apply: None,
         },
         Entry {
-            group: "Lighting",
+            group: "光照",
             label: "水面反射",
             description: "用与不透明反射相同的估算和天空光判定，限制有遮挡水面（桥下、码头下、室内泳池）的天空反射。0 表示保留游戏原值。",
             kind: number(&REFLECT_WATER, 0.0, 3.0, 2, "×"),
             apply: None,
         },
         Entry {
-            group: "Lighting",
+            group: "光照",
             label: "降噪前光线缺失",
             description: "在 CS_RayMiss（1280x720）之后、时空降噪之前，用每条光线自身的打包方向限制未命中的反射光线。可改善曲面玻璃和水面的法线。0 表示关闭。",
             kind: number(&REFLECT_RAYMISS, 0.0, 3.0, 2, "×"),
             apply: None,
         },
         Entry {
-            group: "Lighting",
+            group: "光照",
             label: "屏幕外局部光",
             description: "把游戏上传的光源列表中相机后方附近的灯和招牌加入环境光估算，让灯离开画面后房间仍保持暖光。0 表示关闭。",
             kind: number(&AMBIENT_LIGHTS, 0.0, 3.0, 2, "×"),
             apply: None,
         },
         Entry {
-            group: "Lighting",
+            group: "光照",
             label: "次级视图",
             description: "在屏幕探针不运行的视图（暂停菜单、衣柜、镜子）中，用场景深度和环境光估算填补探针未命中的黑色区域，并限制室内天空光尖峰。0 表示保留游戏原值。",
             kind: number(&AMBIENT_SECONDARY, 0.0, 3.0, 2, "×"),
             apply: None,
         },
         Entry {
-            group: "Lighting",
+            group: "光照",
             label: "激光深度碰撞",
             description: "让武器激光瞄准线与缓存的场景深度求交，使光束停在墙壁和障碍物上，而不是穿透几何体。",
             kind: Kind::Bool(&LASER_DEPTH),
             apply: None,
         },
         Entry {
-            group: "Lighting",
+            group: "光照",
             label: "粒子深度碰撞",
             description: "让光线追踪的 GPU 粒子（火花、碎屑）与缓存场景深度碰撞，而不是穿过地板和墙壁。",
             kind: Kind::Bool(&PARTICLE_DEPTH),
             apply: None,
         },
         Entry {
-            group: "Lighting",
+            group: "光照",
             label: "反射上限",
             description: "表面反射的上限，以反射方向光量的倍数表示。数值越低，室内地板越暗。",
             kind: number(&REFLECT_MOST, 0.0, 10.0, 2, "×"),
             apply: None,
         },
         Entry {
-            group: "Lighting",
+            group: "光照",
             label: "反射下限",
             description: "低于反射方向光量这个比例的反射会被提升到该值（保持黑色的反射不受影响）。0 表示不提升。",
             kind: number(&REFLECT_LEAST, 0.0, 2.0, 2, "×"),
             apply: None,
         },
         Entry {
-            group: "Lighting",
+            group: "光照",
             label: "反射：天空光判定",
             description: "只有当游戏自身的漫反射光就是天空光时，视图才在反射中保留游戏的天空（按室外处理）。关闭时，被灯光照亮或有窗户的房间可能被当成室外，其中的光滑表面（眼睛、光亮地板）会反射天空。",
             kind: Kind::Bool(&REFLECT_SKYLIT),
             apply: None,
         },
         Entry {
-            group: "Lighting",
+            group: "光照",
             label: "局部室外判定",
             description: "用局部漫反射光按位置判断室外与天空光，而不是用整个视图的中位数；这样隧道口、敞开车库和桥下水面仍受限制，室外日光不受影响。",
             kind: Kind::Bool(&AMBIENT_LOCAL_GATE),
             apply: None,
         },
         Entry {
-            group: "Frame pacing",
+            group: "帧率控制",
             label: "帧率上限",
             description: "我们的帧时钟和游戏自身的限帧器会立即按下面的间隔运行，并保留到之后的运行。启动时没有 VICTORY_FRAME_INTERVAL_MS 的话，游戏限帧器保持原速率，因此只能降速。",
             kind: Kind::Bool(&FRAME_INTERVAL_SET),
             apply: Some(frame_interval_changed),
         },
         Entry {
-            group: "Frame pacing",
+            group: "帧率控制",
             label: "帧间隔",
             description: "我们的帧时钟间隔：16.667 ms 为 60 fps，33.333 为 30，0 表示不等待。",
             kind: number(&FRAME_INTERVAL_MS, 0.0, 100.0, 2, "ms"),
             apply: Some(frame_interval_changed),
         },
         Entry {
-            group: "Pipelines",
+            group: "管线",
             label: "管线等待",
             description: "游戏帧等待主机管线编译的最长时间（所有线程合计）；超过后本帧跳过绘制。",
             kind: number(&PIPELINE_WAIT_MS, 0.0, 10000.0, 0, "ms"),
             apply: None,
         },
         Entry {
-            group: "Textures",
+            group: "纹理",
             label: "不等待重映射",
             description: "纹理刷新遇到运行时重映射时，通过内核读取内存而不是等待；这样的纹理可能晚一帧显示。",
             kind: Kind::Bool(&TEXTURE_NO_WAIT),
             apply: None,
         },
         Entry {
-            group: "Textures",
+            group: "纹理",
             label: "热纹理",
             description: "通过其他视图（视频、加载画面）写入的纹理，会在一段时间内每帧检查，而不是每八帧。",
             kind: Kind::Bool(&TEXTURE_HOT),
             apply: None,
         },
         Entry {
-            group: "Overlay",
+            group: "覆盖层",
             label: "覆盖层大小",
-            description: "HUD 和菜单的大小（也会跟随画面高度）。",
-            kind: number(&OVERLAY_SCALE, 0.5, 3.0, 2, "×"),
-            apply: None,
+            description: "同时缩放 F3 HUD 和 F1 菜单（也会跟随画面高度）。会记住设置供下次运行使用。",
+            kind: number(&OVERLAY_SCALE, 0.5, 2.5, 2, "×"),
+            apply: Some(overlay_scale_changed),
         },
         Entry {
-            group: "Overlay",
+            group: "覆盖层",
+            label: "HUD 不透明度",
+            description: "控制带底框的 F3 HUD 样式（Ticker、Card、Pill）的背景不透明度，以及无边框样式的文字遮罩对比度。",
+            kind: number(&HUD_OPACITY, 0.35, 1.0, 2, ""),
+            apply: Some(hud_opacity_changed),
+        },
+        Entry {
+            group: "覆盖层",
+            label: "帧时间曲线",
+            description: "在 F3 HUD 上显示实时帧时间曲线。",
+            kind: Kind::Bool(&HUD_SHOW_GRAPH),
+            apply: Some(hud_graph_changed),
+        },
+        Entry {
+            group: "覆盖层",
+            label: "CPU 与内存",
+            description: "在 F3 HUD 上显示总体 CPU 负载和系统内存占用。",
+            kind: Kind::Bool(&HUD_SHOW_CPU_RAM),
+            apply: Some(hud_cpu_ram_changed),
+        },
+        Entry {
+            group: "覆盖层",
+            label: "开发者 HUD 指标",
+            description: "在 F3 HUD 上显示翻译器耗时（Submit ms 和 Late 命令列表）。默认关闭，保持游戏画面简洁。",
+            kind: Kind::Bool(&HUD_SHOW_DEV),
+            apply: Some(hud_dev_changed),
+        },
+        Entry {
+            group: "覆盖层",
             label: "启动卡片",
-            description: "右上角的小卡片，显示启动正在做什么（着色器、管线、游戏加载）。会记住设置供下次运行使用。",
+            description: "右上角的小卡片，显示启动时着色器和管线的加载进度。会记住设置供下次运行使用。",
             kind: Kind::Bool(&STARTUP_CARD),
             apply: Some(startup_card_changed),
         },
         Entry {
-            group: "Overlay",
+            group: "覆盖层",
             label: "作弊页签",
-            description: "在菜单中显示“作弊”页签（故事模式：治疗、通缉等级、修理载具、天气），点击时由游戏自身函数在更新中执行。默认关闭，会记住设置供下次运行使用。",
+            description: "在 F1 菜单中显示“作弊”页签（故事模式：无敌、治疗、现金、通缉等级、修理载具、天气、时间、生成载具）。默认关闭。",
             kind: Kind::Bool(&CHEATS),
             apply: Some(cheats_changed),
         },
         Entry {
-            group: "Frame generation",
+            group: "覆盖层",
+            label: "开发者模式页签",
+            description: "显示开发者页签，包含完整遥测、翻译器与管线统计、诊断转储、流式加载开关、17 个内部光照滑杆和 VICTORY_* 启动变量。",
+            kind: Kind::Bool(&DEV_MODE),
+            apply: Some(dev_mode_changed),
+        },
+        Entry {
+            group: "帧生成",
             label: "帧生成",
             description: "AMD FSR 或 NVIDIA DLSS 帧生成：在游戏每两帧之间，用 PC 超分的深度和运动矢量生成一帧。若本次运行已启用则立即生效（FFX 或 Streamline 交换链），否则下次启动生效。游戏 HUD 不参与插帧（VICTORY_FRAMEGEN_HUDLESS）。会记住设置供下次运行使用。",
             kind: Kind::Bool(&FRAMEGEN),
             apply: Some(framegen_changed),
         },
         Entry {
-            group: "Post-processing",
-            label: "Vignette",
-            description: "Darkens screen corners and edges via the game's PostFX vignette layers (TimeCycle and effect vignettes). Switches live on the next frame and is remembered for future runs.",
+            group: "后处理",
+            label: "暗角",
+            description: "通过游戏的 PostFX 暗角层（TimeCycle 和效果暗角）压暗屏幕四角和边缘。下一帧即时生效，并会记住设置供下次运行使用。",
             kind: Kind::Bool(&VIGNETTE),
             apply: Some(vignette_changed),
         },
         Entry {
-            group: "Post-processing",
-            label: "Depth of field",
-            description: "Blurs out-of-focus foreground and background areas in gameplay and cutscenes via the game's DoF pass. Turning off skips the DoF passes cleanly on the next frame and is remembered for future runs.",
+            group: "后处理",
+            label: "景深",
+            description: "通过游戏的景深通道，在游戏和过场中模糊焦外的前景和背景。关闭后下一帧会干净地跳过景深通道，并会记住设置供下次运行使用。",
             kind: Kind::Bool(&DOF),
             apply: Some(dof_changed),
         },

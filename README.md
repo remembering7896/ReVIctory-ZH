@@ -1,10 +1,10 @@
 # ReVIctory 简体中文汉化版
 
-本仓库基于 [ReTerryDavis/ReVIctory](https://github.com/ReTerryDavis/ReVIctory) 上游 `d354c69`（v0.3.0），包含启动器、游戏内 F1 全屏菜单、存档配置档/账号选择器与 v0.3 设置项的简体中文汉化。
+本仓库基于 [ReTerryDavis/ReVIctory](https://github.com/ReTerryDavis/ReVIctory) 上游 `073fc17`（v0.4.0），包含启动器、游戏内 F1 全屏菜单、存档配置档/账号选择器与 v0.4.0 新设置界面的简体中文汉化。
 
 > 为控制仓库体积，未包含 `bin/` 下约 197 MB 的 FidelityFX / Streamline 预编译 DLL。编译时脚本或工作流会自动从上游补齐。
 
-> **v0.3.0 汉化已同步上游 `d354c69`**：新增存档配置档、游戏内账号选择器、自定义/超宽屏输出分辨率等界面的中文。
+> **v0.4.0 汉化已同步上游 `073fc17`**：启动器改为“开始游戏 / 设置 / 配置档”三页，设置分为“显示与输出 / 升采样与画质 / 引擎与内存 / 游戏与缓存”，并新增超高性能 720p→4K、DLSS 按显卡门控和 F1 新页签的中文。
 
 汉化细节见 [汉化说明.md](汉化说明.md)。
 
@@ -207,10 +207,12 @@ Hovering any setting explains it in the right-hand inspector; `Q`/`E` switch tab
 
 | Tab | What is in it |
 |---|---|
-| **Home** | Current launch profile summary, NVIDIA work-in-progress notice (on NVIDIA GPUs), and low-pagefile warning pill when Windows pagefile is below 32 GB |
-| **Graphics** | Upscaler profile, upscaler engine (**NVIDIA DLSS**, **AMD FSR 4**, **AMD FSR 3.1**), frame generation + generator (**DLSS FG 2x/3x/4x + Reflex**, **FSR 4**, **FSR 3.1**), frame cap, Xbox Series X/S profile, borderless full screen, ray-traced lighting, and **PC High quality preset** |
-| **Performance** | Fast renderer, larger streaming limits, software page table, logging, **Extra GPU optimizations**, **In-place memory** (`ID3D12Device13`), **Worker threads**, **Safe settings**, **Restore defaults**, and semicolon-separated `VICTORY_*` launch overrides |
-| **Game & Tools** | Game executable browser, **Translate and warm before playing**, **Skip starting intro**, **Translate** / **Warm Used** / **Warm All** (with live embedded progress bar and Cancel), **Open logs folder**, and **Pagefile setup** helper |
+| **开始游戏** | 当前存档配置档、输出/升采样摘要、着色器缓存状态和启动按钮 |
+| **设置 · 显示与输出** | 输出分辨率、Hor+ 超宽屏、帧率上限、无边框全屏、主机型号 |
+| **设置 · 升采样与画质** | FSR/DLSS 档位与引擎、帧生成、光线追踪、PC 高画质 |
+| **设置 · 引擎与内存** | 快速/安全预设、工作线程、就地内存、日志、页面文件、`VICTORY_*` 覆盖 |
+| **设置 · 游戏与缓存** | 游戏程序、跳过片头、启动前自动预热、翻译着色器 / 预热管线 |
+| **配置档** | 创建、复制、重命名、打开文件夹、删除存档配置档 |
 
 The window hides while the game runs and comes back with its exit code. The upscaler
 profile/version, frame generation, and frame cap are shared with the in-game `F1` menu
