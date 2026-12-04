@@ -56,7 +56,7 @@ jobs:
           ReVIctory v0.4.0 简体中文汉化版
           启动器：victory.exe（不带参数双击）
           构建时间：$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
-          上游：ReTerryDavis/ReVIctory 073fc17
+          上游：ReTerryDavis/ReVIctory f316345
           "@ | Set-Content (Join-Path $out '编译信息.txt') -Encoding utf8
           Compress-Archive -Path "$out\*" -DestinationPath 'ReVIctory-ZH-win64.zip' -Force
           Get-Item 'ReVIctory-ZH-win64.zip' | Select-Object Name, Length
