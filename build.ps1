@@ -46,7 +46,7 @@ Copy-Item 'README.md', '汉化说明.md' $out -Force -ErrorAction SilentlyContin
 ReVIctory v0.3.0 简体中文汉化版
 启动器：victory.exe（不带参数双击）
 构建时间：$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
-上游：ReTerryDavis/ReVIctory a094f8b
+上游：ReTerryDavis/ReVIctory d354c69
 "@ | Set-Content (Join-Path $out '编译信息.txt') -Encoding utf8
 
 $zip = Join-Path $root 'ReVIctory-ZH-win64.zip'
