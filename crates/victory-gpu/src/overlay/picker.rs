@@ -161,32 +161,32 @@ pub fn push_nav(nav: PadNav) {
 fn validate_inline_name(raw: &str, entries: &[PickerEntry], ignore_name: Option<&str>) -> Result<String, String> {
     let name = raw.trim();
     if name.is_empty() {
-        return Err("Enter a profile name.".to_owned());
+        return Err("请输入配置档名称。".to_owned());
     }
     if name.len() > 24 {
-        return Err("Name must be 24 characters or fewer.".to_owned());
+        return Err("名称不能超过 24 个字符。".to_owned());
     }
     if !name
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_'))
     {
-        return Err("Use letters, numbers, spaces, - or _ only.".to_owned());
+        return Err("只能使用字母、数字、空格、- 或 _。".to_owned());
     }
     if name.eq_ignore_ascii_case("Default") || name.eq_ignore_ascii_case("Player") {
-        return Err(format!("\"{name}\" is reserved for the default profile."));
+        return Err(format!("“{name}”是默认配置档的保留名称。"));
     }
     const RESERVED: [&str; 22] = [
         "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
         "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
     ];
     if RESERVED.iter().any(|r| name.eq_ignore_ascii_case(r)) {
-        return Err(format!("\"{name}\" is a reserved Windows name."));
+        return Err(format!("“{name}”是 Windows 保留名称。"));
     }
     if entries.iter().any(|e| {
         e.name.eq_ignore_ascii_case(name)
             && !ignore_name.is_some_and(|ign| e.name.eq_ignore_ascii_case(ign))
     }) {
-        return Err(format!("Profile \"{name}\" already exists."));
+        return Err(format!("配置档“{name}”已存在。"));
     }
     Ok(name.to_owned())
 }
@@ -367,13 +367,9 @@ pub(crate) fn draw(ctx: &egui::Context) {
                         let (mark, _) = ui.allocate_exact_size(vec2(3.0, 15.0), Sense::hover());
                         ui.painter().rect_filled(mark, CornerRadius::ZERO, AMBER);
                         ui.add_space(8.0);
-                        ui.label(RichText::new("ACCOUNT PICKER").font(FontId::proportional(15.5)).strong().color(TEXT));
+                        ui.label(RichText::new("账号选择器").font(FontId::proportional(15.5)).strong().color(TEXT));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let count_txt = format!(
-                                "{} PROFILE{}",
-                                session.entries.len(),
-                                if session.entries.len() == 1 { "" } else { "S" }
-                            );
+                            let count_txt = format!("{} 个配置档", session.entries.len());
                             egui::Frame::new()
                                 .fill(AMBER_SOFT)
                                 .stroke(Stroke::new(1.0_f32, AMBER_BORDER))
@@ -386,9 +382,9 @@ pub(crate) fn draw(ctx: &egui::Context) {
                     });
                     ui.add_space(4.0);
                     let subtitle = match &session.mode {
-                        Mode::Create => "Create a new isolated save profile. Your Default saves stay untouched.".to_owned(),
-                        Mode::Rename { old_name } => format!("Rename save profile \"{old_name}\" without losing its saves."),
-                        Mode::List => "Choose a save profile. Each profile keeps its own separate saves.".to_owned(),
+                        Mode::Create => "创建独立的新存档配置档。默认档存档保持不变。".to_owned(),
+                        Mode::Rename { old_name } => format!("重命名存档配置档“{old_name}”，不会丢失存档。"),
+                        Mode::List => "选择一个存档配置档。每个配置档都有独立存档。".to_owned(),
                     };
                     ui.label(RichText::new(subtitle).font(FontId::proportional(12.0)).color(DIM));
                     ui.add_space(10.0);
@@ -398,13 +394,13 @@ pub(crate) fn draw(ctx: &egui::Context) {
 
                     match session.mode.clone() {
                         Mode::Create => {
-                            ui.label(RichText::new("PROFILE NAME").font(FontId::monospace(10.5)).strong().color(AMBER_TEXT));
+                            ui.label(RichText::new("配置档名称").font(FontId::monospace(10.5)).strong().color(AMBER_TEXT));
                             ui.add_space(5.0);
                             let resp = ui.add(
                                 egui::TextEdit::singleline(&mut session.new_name)
                                     .desired_width(ui.available_width())
                                     .char_limit(24)
-                                    .hint_text("e.g. Testing, Story, Modded"),
+                                    .hint_text("例如：测试、剧情、模组"),
                             );
                             if session.focus_input {
                                 resp.request_focus();
@@ -415,7 +411,7 @@ pub(crate) fn draw(ctx: &egui::Context) {
                             ui.add_space(10.0);
                             ui.checkbox(
                                 &mut session.copy_from_active,
-                                RichText::new(format!("Copy current saves from \"{}\"", session.active_name))
+                                RichText::new(format!("复制当前存档（来自“{}”）", session.active_name))
                                     .font(FontId::proportional(12.5))
                                     .color(SUBTEXT),
                             );
@@ -428,7 +424,7 @@ pub(crate) fn draw(ctx: &egui::Context) {
                             let mut submit = enter_submit;
                             ui.horizontal(|ui| {
                                 let create_btn = egui::Button::new(
-                                    RichText::new("CREATE & SWITCH").font(FontId::monospace(11.0)).strong().color(INK_DARK),
+                                    RichText::new("创建并切换").font(FontId::monospace(11.0)).strong().color(INK_DARK),
                                 )
                                 .fill(AMBER)
                                 .stroke(Stroke::new(1.0_f32, AMBER))
@@ -438,7 +434,7 @@ pub(crate) fn draw(ctx: &egui::Context) {
                                 }
                                 ui.add_space(8.0);
                                 let back_btn = egui::Button::new(
-                                    RichText::new("BACK").font(FontId::monospace(11.0)).strong().color(SUBTEXT),
+                                    RichText::new("返回").font(FontId::monospace(11.0)).strong().color(SUBTEXT),
                                 )
                                 .fill(GLASS_PANEL)
                                 .stroke(Stroke::new(1.0_f32, BORDER_GLASS))
@@ -463,13 +459,13 @@ pub(crate) fn draw(ctx: &egui::Context) {
                             }
                         }
                         Mode::Rename { old_name } => {
-                            ui.label(RichText::new("NEW PROFILE NAME").font(FontId::monospace(10.5)).strong().color(AMBER_TEXT));
+                            ui.label(RichText::new("新配置档名称").font(FontId::monospace(10.5)).strong().color(AMBER_TEXT));
                             ui.add_space(5.0);
                             let resp = ui.add(
                                 egui::TextEdit::singleline(&mut session.new_name)
                                     .desired_width(ui.available_width())
                                     .char_limit(24)
-                                    .hint_text("Enter new profile name"),
+                                    .hint_text("输入新的配置档名称"),
                             );
                             if session.focus_input {
                                 resp.request_focus();
@@ -486,7 +482,7 @@ pub(crate) fn draw(ctx: &egui::Context) {
                             let mut submit = enter_submit;
                             ui.horizontal(|ui| {
                                 let rename_btn = egui::Button::new(
-                                    RichText::new("RENAME & SELECT").font(FontId::monospace(11.0)).strong().color(INK_DARK),
+                                    RichText::new("重命名并选择").font(FontId::monospace(11.0)).strong().color(INK_DARK),
                                 )
                                 .fill(AMBER)
                                 .stroke(Stroke::new(1.0_f32, AMBER))
@@ -496,7 +492,7 @@ pub(crate) fn draw(ctx: &egui::Context) {
                                 }
                                 ui.add_space(8.0);
                                 let back_btn = egui::Button::new(
-                                    RichText::new("BACK").font(FontId::monospace(11.0)).strong().color(SUBTEXT),
+                                    RichText::new("返回").font(FontId::monospace(11.0)).strong().color(SUBTEXT),
                                 )
                                 .fill(GLASS_PANEL)
                                 .stroke(Stroke::new(1.0_f32, BORDER_GLASS))
@@ -549,7 +545,7 @@ pub(crate) fn draw(ctx: &egui::Context) {
                                     let sub_fg = if is_selected { SUBTEXT } else { DIM };
 
                                     let title = if entry.is_default {
-                                        format!("{}  (Default)", entry.gamertag)
+                                        format!("{}  （默认）", entry.gamertag)
                                     } else {
                                         entry.gamertag.clone()
                                     };
@@ -561,13 +557,12 @@ pub(crate) fn draw(ctx: &egui::Context) {
                                         fg,
                                     );
                                     let detail = if entry.files == 0 {
-                                        "New game (no saves yet)".to_owned()
+                                        "新游戏（尚无存档）".to_owned()
                                     } else {
                                         format!(
-                                            "{}  \u{00b7}  {} file{}",
+                                            "{}  \u{00b7}  {} 个文件",
                                             entry.size_text,
-                                            entry.files,
-                                            if entry.files == 1 { "" } else { "s" }
+                                            entry.files
                                         )
                                     };
                                     ui.painter().text(
@@ -596,7 +591,7 @@ pub(crate) fn draw(ctx: &egui::Context) {
                                         ui.painter().text(
                                             badge.center(),
                                             Align2::CENTER_CENTER,
-                                            "ACTIVE",
+                                            "当前",
                                             FontId::monospace(9.5),
                                             badge_fg,
                                         );
@@ -628,7 +623,7 @@ pub(crate) fn draw(ctx: &egui::Context) {
                                         ui.painter().text(
                                             rbtn.center(),
                                             Align2::CENTER_CENTER,
-                                            "RENAME",
+                                            "重命名",
                                             FontId::monospace(9.5),
                                             rfg,
                                         );
@@ -691,7 +686,7 @@ pub(crate) fn draw(ctx: &egui::Context) {
                                 ui.painter().text(
                                     row_rect.center(),
                                     Align2::CENTER_CENTER,
-                                    "+  CREATE NEW PROFILE",
+                                    "＋  新建配置档",
                                     FontId::monospace(11.0),
                                     if is_selected { AMBER_TEXT } else { SUBTEXT },
                                 );
@@ -715,20 +710,20 @@ pub(crate) fn draw(ctx: &egui::Context) {
                             .get(session.selected)
                             .is_some_and(|e| !e.is_default);
                         let hint = match &session.mode {
-                            Mode::Create => "[Enter] Create   \u{00b7}   [Esc / B] Back",
-                            Mode::Rename { .. } => "[Enter] Rename   \u{00b7}   [Esc / B] Back",
+                            Mode::Create => "[Enter] 创建   \u{00b7}   [Esc / B] 返回",
+                            Mode::Rename { .. } => "[Enter] 重命名   \u{00b7}   [Esc / B] 返回",
                             Mode::List if can_rename_sel => {
-                                "[Up/Down / D-Pad] Move  \u{00b7}  [Enter / A] Select  \u{00b7}  [F2] Rename"
+                                "[上/下 / 十字键] 移动  \u{00b7}  [Enter / A] 选择  \u{00b7}  [F2] 重命名"
                             }
                             Mode::List => {
-                                "[Up/Down / D-Pad] Move  \u{00b7}  [Enter / A] Select  \u{00b7}  [Esc / B] Cancel"
+                                "[上/下 / 十字键] 移动  \u{00b7}  [Enter / A] 选择  \u{00b7}  [Esc / B] 取消"
                             }
                         };
                         ui.label(RichText::new(hint).font(FontId::monospace(10.0)).color(FAINT));
                         if session.mode == Mode::List {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let cancel_btn = egui::Button::new(
-                                    RichText::new("CANCEL").font(FontId::monospace(10.5)).strong().color(SUBTEXT),
+                                    RichText::new("取消").font(FontId::monospace(10.5)).strong().color(SUBTEXT),
                                 )
                                 .fill(GLASS_PANEL)
                                 .stroke(Stroke::new(1.0_f32, BORDER_GLASS))

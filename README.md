@@ -2,6 +2,10 @@
   <img src=".github/assets/hero.svg" alt="ReVIctory — Native Windows x64 Compatibility Layer" width="880" />
 </p>
 
+> **简体中文汉化版**：基于 [ReTerryDavis/ReVIctory](https://github.com/ReTerryDavis/ReVIctory) 上游 `22c60db`（v0.6.0），启动器、游戏内 F1 菜单、配置档/账号选择器均已汉化。
+>
+> 汉化细节与编译说明见 [汉化说明.md](汉化说明.md)。
+
 > **Legal notice & asset policy:** This repository contains **no copyrighted game
 > files, proprietary code, encryption keys, assets, or DRM circumvention tools**.
 > You must supply your own lawfully obtained copy of the title. ReVIctory is an

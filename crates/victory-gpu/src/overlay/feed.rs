@@ -508,55 +508,55 @@ impl Cheat {
     /// What the menu calls it.
     pub fn label(self) -> &'static str {
         match self {
-            Cheat::Heal => "Heal",
-            Cheat::ClearWanted => "Clear wanted level",
-            Cheat::WantedUp => "Wanted level +1",
-            Cheat::WantedDown => "Wanted level −1",
-            Cheat::NeverWanted(_) => "Never wanted",
-            Cheat::UnlockSixStar(_) => "6-Star max wanted",
-            Cheat::RepairVehicle => "Repair vehicle",
-            Cheat::VehicleGodMode(_) => "Vehicle god mode",
-            Cheat::VehicleBoost => "Vehicle rocket boost",
-            Cheat::VehicleSuperBrake => "Vehicle super brake",
-            Cheat::VehicleJump => "Vehicle jump",
-            Cheat::FlipVehicle => "Flip vehicle upright",
-            Cheat::DeleteVehicle => "Delete vehicle",
-            Cheat::WarpIntoLastVehicle => "Enter last vehicle",
-            Cheat::NextWeather => "Next weather",
-            Cheat::SetWeather { .. } => "Set weather",
-            Cheat::ClearWeatherOverride => "Clear weather lock",
-            Cheat::ForceLightning(true) => "Lightning strike",
-            Cheat::ForceLightning(false) => "Lightning flash",
-            Cheat::CityBlackout(_) => "City blackout",
-            Cheat::SetSnow(_) => "Snow weather",
-            Cheat::SetVisualMode { .. } => "Visual cheat mode",
-            Cheat::SetHour(_) => "Time of day",
-            Cheat::SetTime { .. } => "Set clock time",
-            Cheat::FreezeTime(_) => "Freeze time",
-            Cheat::SpawnVehicle { .. } => "Spawn vehicle",
-            Cheat::SpawnPed { .. } => "Spawn NPC ped",
-            Cheat::DeleteLastPed => "Delete last NPC",
-            Cheat::GiveWeapon { .. } => "Give weapon",
-            Cheat::AddCash => "Add cash",
-            Cheat::GodMode(_) => "God mode",
-            Cheat::FortifiedHealth(_) => "Fortified overhealth",
-            Cheat::Invisible(_) => "Player invisibility",
-            Cheat::SuperJump(_) => "Super jump",
-            Cheat::InfiniteAmmo(_) => "Infinite ammo",
-            Cheat::InfiniteStamina(_) => "Infinite stamina",
-            Cheat::TeleportWaypoint => "Teleport to waypoint",
-            Cheat::SetTimeScale(_) => "Time scale",
-            Cheat::SetGravity(_) => "World gravity",
-            Cheat::RevealMap(_) => "Reveal full map",
-            Cheat::FreeCam(_) => "Free-Cam",
-            Cheat::TeleportToFreeCam => "Teleport to Free-Cam",
-            Cheat::RefreshTunables => "Refresh tunables",
-            Cheat::ApplyTunableEdit => "Edit tunable",
-            Cheat::EquipClothing { is_outfit: true, .. } => "Equip outfit",
-            Cheat::EquipClothing { is_outfit: false, .. } => "Equip clothing",
-            Cheat::RemoveClothing { is_outfit: true, .. } => "Remove outfit",
-            Cheat::RemoveClothing { is_outfit: false, .. } => "Remove clothing",
-            Cheat::RefreshCatalogs => "Refresh catalogs",
+            Cheat::Heal => "治疗",
+            Cheat::ClearWanted => "清除通缉",
+            Cheat::WantedUp => "通缉等级 +1",
+            Cheat::WantedDown => "通缉等级 −1",
+            Cheat::NeverWanted(_) => "从不通缉",
+            Cheat::UnlockSixStar(_) => "六星最高通缉",
+            Cheat::RepairVehicle => "修理载具",
+            Cheat::VehicleGodMode(_) => "载具无敌",
+            Cheat::VehicleBoost => "载具火箭加速",
+            Cheat::VehicleSuperBrake => "载具超级刹车",
+            Cheat::VehicleJump => "载具跳跃",
+            Cheat::FlipVehicle => "翻转载具复位",
+            Cheat::DeleteVehicle => "删除载具",
+            Cheat::WarpIntoLastVehicle => "进入最近载具",
+            Cheat::NextWeather => "下一种天气",
+            Cheat::SetWeather { .. } => "设置天气",
+            Cheat::ClearWeatherOverride => "清除天气锁定",
+            Cheat::ForceLightning(true) => "雷击",
+            Cheat::ForceLightning(false) => "闪电",
+            Cheat::CityBlackout(_) => "全城停电",
+            Cheat::SetSnow(_) => "下雪天气",
+            Cheat::SetVisualMode { .. } => "视觉作弊模式",
+            Cheat::SetHour(_) => "时间",
+            Cheat::SetTime { .. } => "设置时间",
+            Cheat::FreezeTime(_) => "冻结时间",
+            Cheat::SpawnVehicle { .. } => "生成载具",
+            Cheat::SpawnPed { .. } => "生成 NPC",
+            Cheat::DeleteLastPed => "删除最近 NPC",
+            Cheat::GiveWeapon { .. } => "给予武器",
+            Cheat::AddCash => "增加现金",
+            Cheat::GodMode(_) => "无敌模式",
+            Cheat::FortifiedHealth(_) => "强化生命",
+            Cheat::Invisible(_) => "玩家隐身",
+            Cheat::SuperJump(_) => "超级跳跃",
+            Cheat::InfiniteAmmo(_) => "无限弹药",
+            Cheat::InfiniteStamina(_) => "无限体力",
+            Cheat::TeleportWaypoint => "传送到导航点",
+            Cheat::SetTimeScale(_) => "时间缩放",
+            Cheat::SetGravity(_) => "世界重力",
+            Cheat::RevealMap(_) => "显示完整地图",
+            Cheat::FreeCam(_) => "自由视角",
+            Cheat::TeleportToFreeCam => "传送到自由视角",
+            Cheat::RefreshTunables => "刷新可调参数",
+            Cheat::ApplyTunableEdit => "编辑可调参数",
+            Cheat::EquipClothing { is_outfit: true, .. } => "穿上套装",
+            Cheat::EquipClothing { is_outfit: false, .. } => "穿上衣服",
+            Cheat::RemoveClothing { is_outfit: true, .. } => "脱下套装",
+            Cheat::RemoveClothing { is_outfit: false, .. } => "脱下衣服",
+            Cheat::RefreshCatalogs => "刷新目录",
         }
     }
 }
@@ -1096,12 +1096,12 @@ pub fn cheat_outcome(cheat: Cheat, outcome: Outcome, text: String) {
 pub(crate) fn request_cheat(cheat: Cheat) {
     let refused = |why: &str| cheat_outcome(cheat, Outcome::Refused, why.to_owned());
     if !cheats_enabled() {
-        return refused("Cheats are off (Switches, Overlay, Cheats tab).");
+        return refused("作弊已关闭（运行 → 覆盖层 → 作弊页签）。");
     }
     match cheats().each.as_ref().and_then(|each| each.iter().find(|e| e.0 == cheat.kind()).map(|e| e.1.clone())) {
         Some(Ok(())) => {}
         Some(Err(why)) => return refused(&why),
-        None => return refused("Not checked yet: the game's code is compared once it is loaded."),
+        None => return refused("尚未检查：游戏代码加载后才会比对。"),
     }
     let mut queue = CHEAT_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     // A second click on the same kind replaces the value (another hour).
@@ -1111,13 +1111,13 @@ pub(crate) fn request_cheat(cheat: Cheat) {
     }
     if queue.len() >= CHEAT_QUEUE_MAX {
         drop(queue);
-        return refused("The game has not taken the last ones yet; try again in a moment.");
+        return refused("游戏还没处理上一次请求，请稍后再试。");
     }
     queue.push_back((cheat, Instant::now()));
     CHEAT_PENDING.store(true, Relaxed);
     drop(queue);
     tracing::info!(cheat = cheat.label(), "menu: cheat asked for (made by the game's own functions on its update)");
-    cheat_outcome(cheat, Outcome::Waiting, "Asked; waiting for one of the game's threads.".to_owned());
+    cheat_outcome(cheat, Outcome::Waiting, "已请求，等待游戏线程处理。".to_owned());
 }
 
 /// Whether a cheat waits (one load: the title's threads ask often).
@@ -1169,7 +1169,7 @@ pub(crate) fn request_title_settings(changes: Vec<(&'static str, u32)>) {
     *ASKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
     FORCE.store(true, Relaxed);
     PENDING.store(true, Relaxed);
-    title_settings_outcome(Outcome::Waiting, "Applying on the game's next frame...".to_owned());
+    title_settings_outcome(Outcome::Waiting, "已请求，等待游戏设置更新生效。".to_owned());
 }
 
 /// The menu's "Force apply": the waiting change may be made at the next
@@ -1184,7 +1184,7 @@ pub(crate) fn force_title_settings() {
     if PENDING.load(Relaxed) {
         tracing::info!("menu: the waiting change of the title's quality levels is forced (made at the title's next call into ours, on its frame or input thread)");
         FORCE.store(true, Relaxed);
-        title_settings_outcome(Outcome::Waiting, "Forced; making it at the game's next frame.".to_owned());
+        title_settings_outcome(Outcome::Waiting, "已强制，将在游戏下一帧生效。".to_owned());
     }
 }
 
@@ -1420,7 +1420,7 @@ mod tests {
         crate::live::CHEATS.store(true);
         request_cheat(Cheat::Heal);
         assert!(!cheats_pending());
-        assert!(last_outcome(Cheat::Heal).unwrap().1.starts_with("Not checked yet"));
+        assert!(last_outcome(Cheat::Heal).unwrap().1.starts_with("尚未检查"));
 
         let mut each: Vec<_> = Cheat::ALL.iter().map(|c| (*c, Ok(()))).collect();
         each[Cheat::NextWeather.kind_index()].1 = Err("Not available: another build.".to_owned());
@@ -1463,8 +1463,8 @@ mod tests {
         }
         assert_eq!(last_outcome(Cheat::DeleteVehicle).unwrap().0, Outcome::Refused);
         crate::live::CHEATS.store(false);
-        drop_cheat_requests("Cheats were turned off.");
+        drop_cheat_requests("作弊已关闭。");
         assert!(!cheats_pending());
-        assert_eq!(last_outcome(Cheat::WantedDown), Some((Outcome::Refused, "Cheats were turned off.".to_owned())));
+        assert_eq!(last_outcome(Cheat::WantedDown), Some((Outcome::Refused, "作弊已关闭。".to_owned())));
     }
 }

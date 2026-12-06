@@ -155,10 +155,10 @@ fn parse_progress(line: &str, job: Job, step: usize, steps: usize) -> Option<Pro
             let shaders_done: usize = shaders_done.parse().ok()?;
             let elapsed: u64 = elapsed.parse().ok()?;
             let detail = if files_total == 0 {
-                "Scanning game files...".to_owned()
+                "正在扫描游戏文件…".to_owned()
             } else {
                 format!(
-                    "{} shaders cached  \u{00b7}  {} / {} files  \u{00b7}  {}",
+                    "已缓存 {} 个着色器  \u{00b7}  {} / {} 个文件  \u{00b7}  {}",
                     fmt_num(shaders_done),
                     fmt_num(files_done),
                     fmt_num(files_total),
@@ -181,10 +181,10 @@ fn parse_progress(line: &str, job: Job, step: usize, steps: usize) -> Option<Pro
             let compiled: usize = compiled.parse().ok()?;
             let elapsed: u64 = elapsed.parse().ok()?;
             let detail = if total == 0 {
-                "All pipelines already up to date".to_owned()
+                "所有管线都已是最新".to_owned()
             } else {
                 format!(
-                    "{} / {}  \u{00b7}  {} cached, {} compiled  \u{00b7}  {}",
+                    "{} / {}  \u{00b7}  缓存 {}，编译 {}  \u{00b7}  {}",
                     fmt_num(done),
                     fmt_num(total),
                     fmt_num(cached),
@@ -251,7 +251,7 @@ fn probe_cache_sync(c: &Choices) -> Result<CacheHealth> {
     let text = String::from_utf8_lossy(&output.stdout);
     text.lines()
         .find_map(parse_cache_status)
-        .context("no CACHE_STATUS line")
+        .context("没有 CACHE_STATUS 行")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -265,10 +265,10 @@ enum Job {
 impl Job {
     fn name(self) -> &'static str {
         match self {
-            Job::Shaders => "Translating shaders",
-            Job::Warm => "Warming the pipelines you have used",
-            Job::WarmAll => "Warming every known pipeline",
-            Job::Play => "The game",
+            Job::Shaders => "正在翻译着色器",
+            Job::Warm => "正在预热已用管线",
+            Job::WarmAll => "正在预热全部已知管线",
+            Job::Play => "游戏",
         }
     }
 
@@ -687,7 +687,7 @@ fn run_with_progress(
         .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW);
 
-    let mut child = cmd.spawn().with_context(|| format!("{} could not be started", job.name()))?;
+    let mut child = cmd.spawn().with_context(|| format!("{} 无法启动", job.name()))?;
     let _job_guard = JobGuard::attach(child.as_raw_handle() as HANDLE);
     if CANCELLED.load(Ordering::Acquire) {
         cancel();
@@ -724,7 +724,7 @@ fn run_with_progress(
             title: job.name().to_owned(),
             done: 0,
             total: 0,
-            detail: "Starting...".to_owned(),
+            detail: "正在启动…".to_owned(),
         }),
     );
 
@@ -793,7 +793,7 @@ fn starts_again(code: u32) -> bool {
 
 fn one(job: Job, step: usize, steps: usize, c: &Choices, window: HWND) -> Result<u32> {
     let game = Path::new(&c.exe);
-    let dir = game.parent().filter(|p| p.is_dir()).context("The game's executable was not found.")?;
+    let dir = game.parent().filter(|p| p.is_dir()).context("未找到游戏可执行文件。")?;
     let home = home()?;
     std::fs::create_dir_all(home.join("logs"))?;
     let here = here();

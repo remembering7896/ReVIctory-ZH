@@ -25,6 +25,7 @@ pub mod picker;
 #[cfg(all(test, feature = "diagnostics"))]
 mod shots;
 pub(crate) mod ui;
+pub(crate) mod zh;
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};

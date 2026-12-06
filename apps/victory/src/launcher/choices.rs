@@ -175,41 +175,41 @@ pub(super) struct Choices {
 }
 
 pub(super) const PROFILES: [(&str, &str); 6] = [
-    ("off", "Game's own upscaler"),
-    ("quality", "Quality (1440p to 4K)"),
-    ("balanced", "Balanced (1270p to 4K)"),
-    ("performance", "Performance (1080p to 4K)"),
-    ("ultra-performance", "Ultra Performance (720p to 4K)"),
-    ("native", "Native (100% Native AA)"),
+    ("off", "游戏自带升采样"),
+    ("quality", "质量（1440p → 4K）"),
+    ("balanced", "均衡（1270p → 4K）"),
+    ("performance", "性能（1080p → 4K）"),
+    ("ultra-performance", "超高性能（720p → 4K）"),
+    ("native", "原生（100% 原生 AA）"),
 ];
 pub(super) const CAPS: [(&str, &str); 4] =
-    [("33.333", "30 fps"), ("25.000", "40 fps"), ("16.667", "60 fps"), ("0.000", "Uncapped")];
+    [("33.333", "30 fps"), ("25.000", "40 fps"), ("16.667", "60 fps"), ("0.000", "不限制")];
 /// Output resolution presets offered in the Graphics tab (`key`, `label`).
 /// Empty key (`""`) leaves the title at stock 4K (`3840x2160`) without patching
 /// `VICTORY_OUTPUT`; `"native"` resolves the primary monitor's exact size.
 pub(super) const OUTPUT_RESOLUTIONS: [(&str, &str); 13] = [
-    ("", "3840\u{00d7}2160 (4K \u{00b7} Default)"),
-    ("native", "Native (Monitor)"),
-    ("1280x720", "1280\u{00d7}720 (720p \u{00b7} 16:9)"),
-    ("1920x1080", "1920\u{00d7}1080 (1080p \u{00b7} 16:9)"),
-    ("2560x1440", "2560\u{00d7}1440 (1440p \u{00b7} 16:9)"),
-    ("1920x1200", "1920\u{00d7}1200 (16:10)"),
-    ("2560x1600", "2560\u{00d7}1600 (16:10)"),
-    ("2560x1080", "2560\u{00d7}1080 (21:9 Ultrawide)"),
-    ("3440x1440", "3440\u{00d7}1440 (21:9 Ultrawide)"),
-    ("3840x1600", "3840\u{00d7}1600 (21:9 Ultrawide)"),
-    ("3840x1080", "3840\u{00d7}1080 (32:9 Super UW)"),
-    ("5120x1440", "5120\u{00d7}1440 (32:9 Super UW)"),
-    ("5120x2160", "5120\u{00d7}2160 (21:9 5K2K)"),
+    ("", "3840\u{00d7}2160（4K \u{00b7} 默认）"),
+    ("native", "原生（显示器）"),
+    ("1280x720", "1280\u{00d7}720（720p \u{00b7} 16:9）"),
+    ("1920x1080", "1920\u{00d7}1080（1080p \u{00b7} 16:9）"),
+    ("2560x1440", "2560\u{00d7}1440（1440p \u{00b7} 16:9）"),
+    ("1920x1200", "1920\u{00d7}1200（16:10）"),
+    ("2560x1600", "2560\u{00d7}1600（16:10）"),
+    ("2560x1080", "2560\u{00d7}1080（21:9 超宽屏）"),
+    ("3440x1440", "3440\u{00d7}1440（21:9 超宽屏）"),
+    ("3840x1600", "3840\u{00d7}1600（21:9 超宽屏）"),
+    ("3840x1080", "3840\u{00d7}1080（32:9 超级超宽）"),
+    ("5120x1440", "5120\u{00d7}1440（32:9 超级超宽）"),
+    ("5120x2160", "5120\u{00d7}2160（21:9 5K2K）"),
 ];
-pub(super) const INPLACE_MODES: [&str; 3] = ["Off", "Windows (1)", "Windows + Buffers (2)"];
+pub(super) const INPLACE_MODES: [&str; 3] = ["关闭", "Windows (1)", "Windows + Buffers (2)"];
 /// Saved keys and display labels for the CPU-scaled worker thread stepper.
 pub(super) const THREAD_PROFILES: [(&str, &str); 5] = [
-    ("auto", "Auto"),
-    ("low", "Low"),
-    ("medium", "Medium"),
-    ("high", "High"),
-    ("max", "Max"),
+    ("auto", "自动"),
+    ("low", "低"),
+    ("medium", "中"),
+    ("high", "高"),
+    ("max", "最高"),
 ];
 /// Saved keys and display labels for the in-game button prompt icons (`VICTORY_PROMPTS`).
 pub(super) const PROMPT_STYLES: [(&str, &str); 3] = [
@@ -296,17 +296,17 @@ impl Choices {
         if !self.series_s {
             return None;
         }
-        let held = "1920\u{00d7}1080 on Series S";
+        let held = "Series S 输出 1920\u{00d7}1080";
         let key = key.trim();
         if key.is_empty() {
-            return Some("1920\u{00d7}1080 (Series S \u{00b7} Default)".to_owned());
+            return Some("1920\u{00d7}1080（Series S \u{00b7} 默认）".to_owned());
         }
         if key.eq_ignore_ascii_case("native") {
             let (w, h) = victory_loader::resolution::primary_monitor_size()?;
-            return (w > 1920 || h > 1080).then(|| format!("Native ({held})"));
+            return (w > 1920 || h > 1080).then(|| format!("原生（{held}）"));
         }
         let (w, h) = victory_loader::resolution::parse_output(key)?;
-        (w > 1920 || h > 1080).then(|| format!("{w}\u{00d7}{h} ({held})"))
+        (w > 1920 || h > 1080).then(|| format!("{w}\u{00d7}{h}（{held}）"))
     }
 
     /// The output resolution chosen, whatever the console mode.
@@ -846,8 +846,8 @@ mod tests {
         assert_eq!(ss["VICTORY_OUTPUT"], "1920x1080");
         // (And the output list says so for the entries that do not stand there.)
         let s_mode = Choices { series_s: true, ..Choices::default() };
-        assert_eq!(s_mode.series_s_output_label("").as_deref(), Some("1920\u{00d7}1080 (Series S \u{00b7} Default)"));
-        assert_eq!(s_mode.series_s_output_label("2560x1440").as_deref(), Some("2560\u{00d7}1440 (1920\u{00d7}1080 on Series S)"));
+        assert_eq!(s_mode.series_s_output_label("").as_deref(), Some("1920\u{00d7}1080（Series S \u{00b7} 默认）"));
+        assert_eq!(s_mode.series_s_output_label("2560x1440").as_deref(), Some("2560\u{00d7}1440（Series S 输出 1920\u{00d7}1080）"));
         assert_eq!(s_mode.series_s_output_label("1280x720"), None);
         assert_eq!(s_mode.series_s_output_label("1920x1080"), None);
         assert_eq!(Choices::default().series_s_output_label("2560x1440"), None);

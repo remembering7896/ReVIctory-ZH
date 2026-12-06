@@ -1843,26 +1843,26 @@ pub(crate) fn status_line() -> (String, bool) {
         return dlss_line;
     }
     match status() {
-        Status::Off => ("Not started with it: applies on restart.".to_owned(), false),
+        Status::Off => ("启动时未启用：重启后生效。".to_owned(), false),
         Status::NoUpscaler => (
-            "Needs the PC FSR upscaler (-Fsr3 / -Fsr4K): applies on restart with it.".to_owned(),
+            "需要 PC FSR 超分（-Fsr3 / -Fsr4K）：带上它重启后生效。".to_owned(),
             false,
         ),
         Status::Missing(path) => (
             format!(
-                "{} is missing ({}): copy it from {SOURCE}; applies on restart.",
+                "{} 缺失（{}）：请从 {SOURCE} 复制；重启后生效。",
                 DLL,
                 path.display()
             ),
             false,
         ),
         Status::Failed(why) => (
-            format!("Could not be used: {why}. Upscaling only; see the log."),
+            format!("无法使用：{why}。仅超分；详见日志。"),
             false,
         ),
-        Status::Loaded => ("Loaded; waiting for the swap chain.".to_owned(), false),
+        Status::Loaded => ("已加载，等待交换链。".to_owned(), false),
         Status::Ready => (
-            "Switches at the next frame (FFX's swap chain is in place).".to_owned(),
+            "下一帧生效（FFX 交换链已就位）。".to_owned(),
             true,
         ),
     }

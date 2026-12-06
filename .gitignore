@@ -79,3 +79,6 @@
 Thumbs.db
 .DS_Store
 /.claude
+
+# 临时合并目录
+.merge-tmp/

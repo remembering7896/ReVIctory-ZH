@@ -82,15 +82,12 @@ pub(super) enum PromptChoice {
 /// Startup prompt: asks whether to download and install Agility SDK 1.621.0 now.
 pub(super) fn prompt_on_startup(owner: HWND) -> bool {
     let dir = dll_dir();
-    let title = wide("D3D12 Agility SDK Required (Windows 10)");
+    let title = wide("需要 D3D12 Agility SDK（Windows 10）");
     let body = wide(&format!(
-        "Your Windows D3D12 runtime does not support Shader Model 6.6 directly indexed \
-         descriptor heaps (standard on Windows 10).\n\n\
-         Without the Microsoft D3D12 Agility SDK ({SDK_VERSION}), GPU pipelines cannot compile \
-         and the game will close shortly after opening.\n\n\
-         Would you like ReVIctory to automatically download (~34 MB from Microsoft NuGet) \
-         and install D3D12Core.dll into:\n{}\n\n\
-         {}Click Yes to install automatically, or No to skip for now.",
+        "你的 Windows D3D12 运行时不支持着色器模型 6.6 的直接索引描述符堆（Windows 10 的默认情况）。\n\n\
+         没有 Microsoft D3D12 Agility SDK（{SDK_VERSION}），GPU 管线无法编译，游戏会在打开后很快关闭。\n\n\
+         是否让 ReVIctory 自动下载（约 34 MB，来自 Microsoft NuGet）并将 D3D12Core.dll 安装到：\n{}\n\n\
+         {}点击“是”自动安装，点击“否”暂时跳过。",
         dir.display(),
         mismatch_note()
     ));
@@ -102,14 +99,13 @@ pub(super) fn prompt_on_startup(owner: HWND) -> bool {
 /// clicks Launch or Warm.
 pub(super) fn prompt_before_launch(owner: HWND) -> PromptChoice {
     let dir = dll_dir();
-    let title = wide("D3D12 Agility SDK Missing (Windows 10)");
+    let title = wide("缺少 D3D12 Agility SDK（Windows 10）");
     let body = wide(&format!(
-        "Windows 10's built-in D3D12 runtime will reject all shaders without the \
-         Microsoft D3D12 Agility SDK ({SDK_VERSION}).\n\n\
-         Download and install D3D12Core.dll into:\n{}\n\n\
-         {}Yes = Download & install automatically (~34 MB)\n\
-         No = Continue anyway\n\
-         Cancel = Go back",
+        "没有 Microsoft D3D12 Agility SDK（{SDK_VERSION}）时，Windows 10 内置的 D3D12 运行时会拒绝所有着色器。\n\n\
+         是否下载并安装 D3D12Core.dll 到：\n{}\n\n\
+         {}是 = 自动下载并安装（约 34 MB）\n\
+         否 = 仍然继续\n\
+         取消 = 返回",
         dir.display(),
         mismatch_note()
     ));
@@ -126,24 +122,24 @@ pub(super) fn prompt_before_launch(owner: HWND) -> PromptChoice {
 pub(super) fn notify_result(owner: HWND, result: &Result<PathBuf, String>) {
     match result {
         Ok(dir) => {
-            let title = wide("D3D12 Agility SDK Installed");
+            let title = wide("D3D12 Agility SDK 已安装");
             let body = wide(&format!(
-                "Microsoft D3D12 Agility SDK {SDK_VERSION} has been installed to:\n{}\n\n\
-                 You're ready to warm shaders and launch the game.",
+                "Microsoft D3D12 Agility SDK {SDK_VERSION} 已安装到：\n{}\n\n\
+                 现在可以预热着色器并启动游戏。",
                 dir.display()
             ));
             // SAFETY: modal Win32 message box owned by our launcher window.
             unsafe { MessageBoxW(owner, body.as_ptr(), title.as_ptr(), MB_OK | MB_ICONINFORMATION) };
         }
         Err(err) => {
-            let title = wide("D3D12 Agility SDK Install Failed");
+            let title = wide("D3D12 Agility SDK 安装失败");
             let body = wide(&format!(
-                "Could not install the D3D12 Agility SDK automatically:\n{err}\n\n\
-                 Manual fix:\n\
-                 1. Download Microsoft.Direct3D.D3D12 {SDK_VERSION} from:\n\
+                "无法自动安装 D3D12 Agility SDK：\n{err}\n\n\
+                 手动修复：\n\
+                 1. 从以下地址下载 Microsoft.Direct3D.D3D12 {SDK_VERSION}：\n\
                     {NUGET_PAGE}\n\
-                 2. Rename the .nupkg file to .zip and open it.\n\
-                 3. Copy build\\native\\bin\\x64\\D3D12Core.dll and d3d12SDKLayers.dll into:\n\
+                 2. 把 .nupkg 文件重命名为 .zip 并打开。\n\
+                 3. 将 build\\native\\bin\\x64\\D3D12Core.dll 和 d3d12SDKLayers.dll 复制到：\n\
                     {}",
                 dll_dir().display()
             ));
@@ -159,7 +155,7 @@ pub(super) fn download_and_install() -> Result<PathBuf, String> {
     let target = dll_dir();
     std::fs::create_dir_all(&target).map_err(|e| {
         format!(
-            "Could not create {} ({e}). Move victory.exe to a writable folder or run as administrator.",
+            "无法创建 {}（{e}）。请把 victory.exe 移到可写文件夹，或以管理员身份运行。",
             target.display()
         )
     })?;
@@ -168,7 +164,7 @@ pub(super) fn download_and_install() -> Result<PathBuf, String> {
     let probe = target.join(".write-test.tmp");
     std::fs::write(&probe, b"").map_err(|e| {
         format!(
-            "Folder {} is not writable ({e}). Move victory.exe to a writable folder or run as administrator.",
+            "文件夹 {} 不可写（{e}）。请把 victory.exe 移到可写文件夹，或以管理员身份运行。",
             target.display()
         )
     })?;
@@ -217,7 +213,7 @@ pub(super) fn download_and_install() -> Result<PathBuf, String> {
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .map_err(|e| format!("Failed to start PowerShell: {e}"))?;
+        .map_err(|e| format!("无法启动 PowerShell：{e}"))?;
 
     let _ = std::fs::remove_file(&temp_zip);
 
@@ -229,7 +225,7 @@ pub(super) fn download_and_install() -> Result<PathBuf, String> {
         } else if !stdout.is_empty() {
             stdout
         } else {
-            format!("PowerShell exited with {}", out.status)
+            format!("PowerShell 退出码 {}", out.status)
         };
         return Err(detail);
     }
@@ -237,7 +233,7 @@ pub(super) fn download_and_install() -> Result<PathBuf, String> {
     let core = target.join(REQUIRED_DLL);
     if !is_valid_pe_dll(&core) {
         return Err(format!(
-            "{} was not found or is not a valid Windows DLL after extraction.",
+            "解压后找不到 {}，或它不是有效的 Windows DLL。",
             core.display()
         ));
     }
