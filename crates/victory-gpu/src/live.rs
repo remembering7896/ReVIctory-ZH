@@ -111,6 +111,26 @@ fn env_f32(name: &str) -> Option<f32> {
     std::env::var(name).ok()?.trim().parse::<f32>().ok().filter(|v| v.is_finite())
 }
 
+/// Hardware DXR 1.1 ray tracing (`VICTORY_HW_RT=1`, or `standby` to start
+/// paused with live toggling armed). Toggles live in-game between DXR 1.1
+/// ray tracing and the ambient/reflection stand-in (`crate::hwrt::apply_live`).
+pub(crate) static HW_RT: LiveBool = LiveBool::new("VICTORY_HW_RT", hw_rt_at_start);
+
+#[cfg(windows)]
+fn hw_rt_at_start() -> bool {
+    crate::hwrt::live_at_start()
+}
+
+#[cfg(not(windows))]
+fn hw_rt_at_start() -> bool {
+    false
+}
+
+fn hw_rt_changed() {
+    #[cfg(windows)]
+    crate::hwrt::apply_live();
+}
+
 /// The stand-in's level for the indirect light (`crate::ambient`): the
 /// estimate's share or the constant, whichever `VICTORY_AMBIENT` set.
 pub(crate) static AMBIENT_LEVEL: LiveF32 = LiveF32::new("VICTORY_AMBIENT", ambient_at_start);
@@ -345,11 +365,12 @@ pub(crate) static SNAPSHOT_UAV_TABLES: LiveBool =
     LiveBool::new("VICTORY_SNAPSHOT_UAV_TABLES", || std::env::var_os("VICTORY_SNAPSHOT_UAV_TABLES").is_none_or(|v| v != "0"));
 /// A big list translated by several threads (`crate::list::thin`
 /// `Recording::split`; `VICTORY_THIN_SPLIT=1`; off by default): with
-/// [`crate::list::thin`]'s `SPLIT_MIN` or more pieces of a direct list queued
-/// behind its translating thread, another thread takes the later ones into a
-/// list of ours of its own, begun with what the title set where they begin
-/// (followed from the words, `crate::draw::checkpoint`). Its host lists run
-/// right after the first part's, in recording order.
+/// [`crate::list::thin`]'s `SPLIT_MIN` or more pieces of a closed direct list
+/// (without `EXTERNAL`/HWRT ops) queued behind its translating thread, another
+/// thread takes the later ones into a list of ours of its own, begun with what
+/// the title set where they begin (followed from the words,
+/// `crate::draw::checkpoint`). Its host lists run right after the first part's,
+/// in recording order.
 pub(crate) static THIN_SPLIT: LiveBool =
     LiveBool::new("VICTORY_THIN_SPLIT", || std::env::var_os("VICTORY_THIN_SPLIT").is_some_and(|v| v == "1"));
 /// What the title set, followed from a list's words, compared with the
@@ -936,6 +957,13 @@ const fn number(value: &'static LiveF32, min: f32, max: f32, decimals: usize, un
 pub(crate) fn entries() -> &'static [Entry] {
     static ENTRIES: &[Entry] = &[
         Entry {
+            group: "光线追踪",
+            label: "硬件光线追踪",
+            description: "DXR 1.1 硬件光线追踪（GI、反射、RT 阴影）。下一帧（F5）可在真实 DXR 1.1 光追与无光追的环境光/反射替代渲染之间实时切换。需在启动器中启用光线追踪启动（或 VICTORY_HW_RT=standby）。",
+            kind: Kind::Bool(&HW_RT),
+            apply: Some(hw_rt_changed),
+        },
+        Entry {
             group: "光照",
             label: "间接光",
             description: "用于替代光线追踪间接光：估算值占比，或固定值。0 表示保留游戏原来的输出。F6 / F7 可步进调整。",
@@ -1134,7 +1162,7 @@ pub(crate) fn entries() -> &'static [Entry] {
         Entry {
             group: "管线",
             label: "精简：跨线程拆分大列表",
-            description: "实验性：当直接列表有 8 个或更多分段等待翻译线程时，另一个线程接管后半部分，从游戏设置的状态开始（根据列表字词跟随），放入自己的主机列表，紧接在第一部分之后执行；后续部分可再次拆分，最多 4 部分（VICTORY_THIN_SPLIT_PARTS）。可降低数千次绘制列表的“thin”等待。注意闪烁或纹理错误。",
+            description: "实验性（默认关闭；VICTORY_THIN_SPLIT=1）：当封闭的直接列表（不含 HWRT/外部操作）有 4 个或更多分段等待翻译线程时，空闲线程会接管尾部的均衡切片，按录制顺序运行，最多 VICTORY_THIN_SPLIT_PARTS（默认 8）。可降低巨型列表的“thin”等待。",
             kind: Kind::Bool(&THIN_SPLIT),
             apply: None,
         },

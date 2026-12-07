@@ -2888,6 +2888,14 @@ fn display_tab(ui: &mut egui::Ui, stats: &Stats, state: &mut MenuState, inspecto
             ui.spacing_mut().item_spacing.y = 3.0;
             kv(ui, "输出", format!("{}×{}  ·  {} 次绘制", stats.size.0, stats.size.1, stats.draws), TEXT);
             kv(ui, "升采样器", active_upscaler, if dlss_active { TEAL } else { TEXT });
+            let (rt_text, rt_col) = if crate::hwrt::active() {
+                ("DXR 1.1（实时 · F5）", TEAL)
+            } else if crate::hwrt::ready() {
+                ("已暂停 · 替代渲染（F5）", AMBER)
+            } else {
+                ("关闭（替代渲染）", DIM)
+            };
+            kv(ui, "光线追踪", rt_text, rt_col);
             if let Some(g) = stats.generation {
                 let presented = if g.measured { format!("{:.0}", g.presented_fps) } else { format!("~{:.0}", g.presented_fps) };
                 kv(ui, "帧生成", format!("{presented} fps（真实 {:.0}）", g.real_fps), TEAL);
@@ -3047,6 +3055,58 @@ fn stage_quality_preset(state: &mut MenuState, knobs: &[TitleKnob], tier: u32) {
 }
 
 fn graphics_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut InspectorInfo) {
+    section_label(ui, "光线追踪");
+    if crate::hwrt::ready() {
+        let on = crate::hwrt::live_enabled();
+        let sub = if on {
+            ("DXR 1.1 已启用 · 快捷键：F5", TEAL)
+        } else {
+            ("已暂停 · 环境光/反射替代渲染 · 快捷键：F5", AMBER)
+        };
+        entry_row_by_name(ui, state, "VICTORY_HW_RT", Some(sub), inspector);
+    } else if crate::hwrt::requested() {
+        let active = glass_row(
+            ui,
+            state,
+            "graphics.hw_rt_unsupported",
+            "硬件光线追踪",
+            Some(("当前显卡不支持 DXR 1.1", BAD)),
+            Some(("不可用", GLASS_WELL, DIM)),
+            false,
+            |ui| {
+                ui.label(RichText::new("关闭").size(11.5).color(FAINT));
+            },
+        );
+        if active {
+            *inspector = InspectorInfo {
+                title: "硬件光线追踪".to_owned(),
+                body: "实时硬件光线追踪需要 DXR 1.1（`RayQuery` + `ID3D12Device5`）。".to_owned(),
+                reset_entry: None,
+            };
+        }
+    } else {
+        let active = glass_row(
+            ui,
+            state,
+            "graphics.hw_rt_off",
+            "硬件光线追踪",
+            Some(("在启动器中启用光线追踪启动（或 VICTORY_HW_RT=standby）后可在游戏内实时切换", DIM)),
+            Some(("下次启动", ROSE_SOFT, ROSE_TEXT)),
+            false,
+            |ui| {
+                ui.label(RichText::new("关闭").size(11.5).color(DIM));
+            },
+        );
+        if active {
+            *inspector = InspectorInfo {
+                title: "硬件光线追踪".to_owned(),
+                body: "在启动器中启用光线追踪（或设置 VICTORY_HW_RT=standby 以关闭状态启动），即可启用 DXR 1.1，并在游戏内用 F5 或此菜单实时开关光线追踪。".to_owned(),
+                reset_entry: None,
+            };
+        }
+    }
+    ui.add_space(4.0);
+
     let settings = super::feed::title_settings();
     let Some(settings) = settings.as_ref() else {
         ui.add_space(6.0);

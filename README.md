@@ -2,7 +2,7 @@
   <img src=".github/assets/hero.svg" alt="ReVIctory — Native Windows x64 Compatibility Layer" width="880" />
 </p>
 
-> **简体中文汉化版**：基于 [ReTerryDavis/ReVIctory](https://github.com/ReTerryDavis/ReVIctory) 上游 `9540d94`（v0.7.0），启动器、游戏内 F1 菜单、配置档/账号选择器均已汉化。本版同步上游 v0.7.0 的优化着色器包下载、DXR/CPU 性能改进与精简列表优化。
+> **简体中文汉化版**：基于 [ReTerryDavis/ReVIctory](https://github.com/ReTerryDavis/ReVIctory) 上游 `663aedc`（v0.7.0 + 后续修复），启动器、游戏内 F1 菜单、配置档/账号选择器均已汉化。本版同步优化着色器包下载、游戏内实时光线追踪开关、DXR 1.1 自动待命、THIN_SPLIT 默认优化与 GPU 挂起修复。
 >
 > 汉化细节与编译说明见 [汉化说明.md](汉化说明.md)。
 
