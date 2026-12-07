@@ -4973,7 +4973,7 @@ mod tests {
         choose(What::Resolution, 0, &mut c);
         assert!(!c.ultrawide);
         c.output = "3000x2000".into();
-        assert_eq!(values(What::Resolution, &c).0.last().unwrap(), "3000x2000 (Custom)");
+        assert_eq!(values(What::Resolution, &c).0.last().unwrap(), "3000x2000（自定义）");
         c.cap = "20.000".into();
         assert_eq!(values(What::Cap, &c).0.last().unwrap(), "50 fps");
         // AMD / non-NVIDIA hides NVIDIA DLSS and DLSS FG options; NVIDIA exposes both.

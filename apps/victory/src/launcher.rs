@@ -1059,7 +1059,7 @@ mod tests {
 
         let w = parse_progress("PROGRESS warm 1280 2000 420 860 75", Job::Warm, 2, 2).unwrap();
         assert_eq!((w.done, w.total), (1280, 2000));
-        assert!(w.detail.contains("1,280 / 2,000") && w.detail.contains("420 cached") && w.detail.contains("1m 15s"));
+        assert!(w.detail.contains("1,280 / 2,000") && w.detail.contains("缓存 420") && w.detail.contains("1m 15s"));
     }
 
     #[test]
