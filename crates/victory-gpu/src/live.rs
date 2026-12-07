@@ -454,10 +454,10 @@ impl HudStyle {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            HudStyle::Frameless => "Frameless",
-            HudStyle::Ticker => "Compact Bar",
-            HudStyle::Card => "Telemetry Card",
-            HudStyle::Pill => "Compact Badge",
+            HudStyle::Frameless => "无边框",
+            HudStyle::Ticker => "紧凑条",
+            HudStyle::Card => "遥测卡片",
+            HudStyle::Pill => "紧凑徽章",
         }
     }
 
@@ -506,10 +506,10 @@ impl HudCorner {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            HudCorner::TopLeft => "Top-Left",
-            HudCorner::TopRight => "Top-Right",
-            HudCorner::BottomLeft => "Bottom-Left",
-            HudCorner::BottomRight => "Bottom-Right",
+            HudCorner::TopLeft => "左上",
+            HudCorner::TopRight => "右上",
+            HudCorner::BottomLeft => "左下",
+            HudCorner::BottomRight => "右下",
         }
     }
 

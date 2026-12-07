@@ -43,9 +43,10 @@ use super::choices::{
 use super::overrides::{self, OverrideSpec};
 use super::pagefile::{self, PagefileHealth, PagefileInfo};
 use super::profile_dialog;
+use super::shader_pack::{self, InstallStats as ShaderPackStats};
 use super::{
-    BUSY, CANCELLED_CODE, CacheHealth, Job, Progress, TITLE, cancel, detected_gpus, fmt_num, home, keep, kept,
-    load_save_profiles, probe_cache, selected_gpu, start, wide,
+    BUSY, CANCELLED, CANCELLED_CODE, CacheHealth, Job, Progress, TITLE, cancel, detected_gpus, fmt_num, home, keep,
+    kept, load_save_profiles, probe_cache, selected_gpu, start, wide,
 };
 use victory_hle::profiles::{self, ProfileInfo};
 use victory_shader::emit::host::{AdapterInfo, GpuVendor};
@@ -64,6 +65,11 @@ static CACHE_CLEAR_RESULT: Mutex<Option<CacheClearReport>> = Mutex::new(None);
 const UPDATE_DONE: u32 = WM_APP + 5;
 static UPDATE_CHECKING: AtomicBool = AtomicBool::new(false);
 static UPDATE_RESULT: Mutex<Option<Result<(String, String), String>>> = Mutex::new(None);
+/// Startup check for first-launch optimized shader pack offer.
+const SHADER_PACK_CHECK: u32 = WM_APP + 6;
+/// Background optimized shader pack download & extraction finished.
+const SHADER_PACK_DONE: u32 = WM_APP + 7;
+static SHADER_PACK_RESULT: Mutex<Option<Result<ShaderPackStats, String>>> = Mutex::new(None);
 
 const RELEASES_PREFIX: &str = "https://github.com/ReTerryDavis/ReVIctory/releases/";
 const RELEASES_FALLBACK: &str = "https://github.com/ReTerryDavis/ReVIctory/releases/latest";
@@ -105,6 +111,15 @@ const MODAL_CAT_BOX: [i32; 4] = [MODAL_X + 482, MODAL_Y + 50, 184, 34];
 const MODAL_LIST_Y: i32 = MODAL_Y + 96;
 const MODAL_ROW_H: i32 = 45;
 const MODAL_VISIBLE_ROWS: usize = 7;
+
+// Optimized Shader Pack modal geometry (96-DPI logical px).
+const SP_MODAL_W: i32 = 540;
+const SP_MODAL_H: i32 = 264;
+const SP_MODAL_X: i32 = (WIDTH - SP_MODAL_W) / 2;
+const SP_MODAL_Y: i32 = 176;
+const SP_CLOSE_RECT: [i32; 4] = [SP_MODAL_X + SP_MODAL_W - 40, SP_MODAL_Y + 8, 30, 26];
+const SP_CONFIRM_RECT: [i32; 4] = [SP_MODAL_X + SP_MODAL_W - 208, SP_MODAL_Y + SP_MODAL_H - 52, 188, 36];
+const SP_CANCEL_RECT: [i32; 4] = [SP_MODAL_X + SP_MODAL_W - 332, SP_MODAL_Y + SP_MODAL_H - 52, 114, 36];
 
 const WIDTH: i32 = 1152;
 const HEIGHT: i32 = 648;
@@ -265,8 +280,8 @@ enum What {
     Inplace,
     ToolsPagefile,
     Shaders,
-    Warm,
     WarmAll,
+    ShaderPack,
     ClearCaches,
     // Settings -> Launch Overrides
     OverrideAdd,
@@ -346,10 +361,10 @@ const WIDGETS: [Widget; 62] = [
     Widget { what: What::HomeDisplayCard, scope: Scope::Tab(Tab::Play), kind: Kind::HomeCard, label: "显示与升采样", help: "点击配置分辨率、超宽屏、升采样、帧生成与帧率上限。", at: [336, 478, 346, 94] },
     Widget { what: What::HomeHealthCard, scope: Scope::Tab(Tab::Play), kind: Kind::HomeCard, label: "着色器与管线缓存", help: "点击查看着色器缓存、游戏可执行文件或页面文件设置。", at: [682, 478, 280, 94] },
     Widget { what: What::HomeStatusArea, scope: Scope::Tab(Tab::Play), kind: Kind::BottomLink, label: "系统状态", help: "点击查看游戏与缓存，或修复待处理的设置警告。", at: [24, 578, 850, 64] },
-    button(What::HomePlay, Scope::Tab(Tab::Play), "开始游戏", [896, 587, 228, 46], "预热完成后启动游戏；显示“先预热”时，点击会先翻译着色器并预热已用管线。"),
+    button(What::HomePlay, Scope::Tab(Tab::Play), "开始游戏", [896, 587, 228, 46], "预热完成后启动游戏；显示“先预热”时，点击会先翻译着色器并预热全部已知管线。"),
     // --- Shared bottom command bar (Settings & Profiles) ---
     Widget { what: What::DockStatusArea, scope: Scope::Dock, kind: Kind::BottomLink, label: "系统状态", help: "点击打开游戏与缓存，或定位游戏可执行文件。", at: [24, 578, 850, 64] },
-    button(What::DockPlay, Scope::Dock, "开始游戏", [896, 587, 228, 46], "预热完成后启动游戏；显示“先预热”时，点击会先翻译着色器并预热已用管线。"),
+    button(What::DockPlay, Scope::Dock, "开始游戏", [896, 587, 228, 46], "预热完成后启动游戏；显示“先预热”时，点击会先翻译着色器并预热全部已知管线。"),
     // --- Settings left navigation rail (5 clean single-column categories, no numbers) ---
     Widget { what: What::SubDisplay, scope: Scope::Tab(Tab::Settings), kind: Kind::SubTab, label: "显示与输出", help: "输出分辨率、Hor+ 超宽屏补丁、帧率上限、全屏与控制台目标。", at: [0, 86, 226, 40] },
     Widget { what: What::SubUpscaling, scope: Scope::Tab(Tab::Settings), kind: Kind::SubTab, label: "升采样与画质", help: "NVIDIA DLSS / AMD FSR 档位、升采样引擎、帧生成、光线追踪与 PC 高画质预设。", at: [0, 126, 226, 40] },
@@ -375,7 +390,7 @@ const WIDGETS: [Widget; 62] = [
     game_row(What::Prompts, Kind::Dropdown, "按钮提示", 220, "根据当前输入设备在游戏中实时切换 Xbox、PlayStation 或键盘提示，也可锁定一种样式（VICTORY_PROMPTS）。"),
     game_row(What::SkipIntro, Kind::Switch, "跳过开场片头", 266, "只跳过游戏的 4K 启动片头。游戏内过场、电视、电话和菜单背景仍正常播放。"),
     game_row(What::PhoneYoutube, Kind::Switch, "手机网页应用", 312, "在游戏内 3D 手机主屏添加 YouTube 和 DuckDuckGo 网页应用（通过 Edge WebView2；VICTORY_PHONE_YOUTUBE=1）。默认关闭。"),
-    game_row(What::Prepare, Kind::Switch, "启动前自动预热", 358, "每次启动前自动翻译着色器并预热已用管线；已是最新时很快。"),
+    game_row(What::Prepare, Kind::Switch, "启动前自动预热", 358, "每次启动前自动翻译着色器并预热全部已知管线；已是最新时很快。"),
     button(What::ToolsLogs, Scope::Settings(SettingsSub::Game), "打开文件夹", [894, 413, 114, 28], "打开保存运行日志和启动器输出的文件夹。"),
     game_row(What::Log, Kind::Switch, "写入运行日志", 404, "在 %LOCALAPPDATA%\\revictory\\logs 保存每次运行的日志。"),
     game_row(What::LogStats, Kind::Switch, "额外诊断日志", 450, "启用 VICTORY_STATS_LOG=1 和 VICTORY_MEM_BREAKDOWN=1：记录每秒帧节奏（p50/p95/p99/1% low）、超过 50ms 的卡顿尖峰、GPU 计时、队列停顿、显存和内存明细。"),
@@ -393,8 +408,8 @@ const WIDGETS: [Widget; 62] = [
     eng_row(What::Inplace, Kind::Dropdown, "内存就地映射", 216, "把游戏内存直接暴露给 GPU（ID3D12Device13），不再做影子拷贝。预先锁定最多 4 GiB 内存；无需重建着色器。"),
     button(What::ToolsPagefile, Scope::Settings(SettingsSub::Engine), "页面文件设置", [976, 285, 140, 28], "检查 Windows 页面文件（建议 32 GB 以上，避免流式加载卡顿和 OOM 崩溃），并帮助自动或手动配置。"),
     button(What::Shaders, Scope::Settings(SettingsSub::Engine), "翻译着色器", [276, 498, 164, 32], "提前翻译游戏着色器。更新或更换渲染器后运行一次。"),
-    button(What::Warm, Scope::Settings(SettingsSub::Engine), "预热已用管线", [448, 498, 122, 32], "编译你目前遇到过的管线，避免下次游戏时卡顿。"),
-    button(What::WarmAll, Scope::Settings(SettingsSub::Engine), "预热全部管线", [578, 498, 114, 32], "编译所有已知管线。第一次较久；中断后会从上次位置继续。"),
+    button(What::WarmAll, Scope::Settings(SettingsSub::Engine), "预热全部管线", [448, 498, 134, 32], "编译所有已知管线。第一次较久；中断后会从上次位置继续。"),
+    button(What::ShaderPack, Scope::Settings(SettingsSub::Engine), "着色器包", [590, 498, 148, 32], "下载优化后的 DXIL 着色器包（约 77 MB）到 victory.exe 旁的 shader-replace\\ 目录，以提高 GPU 性能。"),
     button(What::ClearCaches, Scope::Settings(SettingsSub::Engine), "清除缓存", [960, 498, 140, 32], "删除已翻译着色器、已编译管线和缓存图片。存档、设置和配置档保留；下次启动会重新生成。"),
     // --- Settings -> Launch Overrides ---
     button(What::OverrideClearAll, Scope::Settings(SettingsSub::Overrides), "清除全部", [866, 58, 102, 28], "从列表中删除所有自定义启动覆盖项。"),
@@ -542,6 +557,24 @@ impl OverrideModal {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+struct ShaderPackModal {
+    /// Number of valid `.dxil` files already installed (0 = first-time install).
+    installed_count: usize,
+    /// `true` when triggered automatically on first launch (persists
+    /// `shader_pack_prompted = true` on dismiss or confirm).
+    first_launch: bool,
+    hot_close: bool,
+    hot_confirm: bool,
+    hot_cancel: bool,
+}
+
+impl ShaderPackModal {
+    fn contains(x: i32, y: i32) -> bool {
+        (SP_MODAL_X..SP_MODAL_X + SP_MODAL_W).contains(&x) && (SP_MODAL_Y..SP_MODAL_Y + SP_MODAL_H).contains(&y)
+    }
+}
+
 struct State {
     choices: Choices,
     tab: Tab,
@@ -555,6 +588,7 @@ struct State {
     override_editing: Option<usize>,
     override_hot: Option<OverrideHit>,
     override_modal: Option<OverrideModal>,
+    shader_pack_modal: Option<ShaderPackModal>,
     open_dropdown: Option<OpenDropdown>,
     /// Last focused/hovered setting on the active settings sub-tab (drives the contextual help panel).
     selected: Option<usize>,
@@ -761,7 +795,7 @@ fn values_for(what: What, c: &Choices, save_profiles: &[ProfileInfo]) -> (Vec<St
                 .iter()
                 .map(|p| {
                     if p.is_default {
-                        format!("{} ({})", p.name, p.gamertag)
+                        format!("默认（{}）", p.gamertag)
                     } else {
                         p.name.clone()
                     }
@@ -908,7 +942,7 @@ fn usable(what: What, c: &Choices, cache: CacheHealth, has_progress: bool) -> bo
         What::HomePlay | What::DockPlay => {
             (!BUSY.load(Ordering::Acquire) && !matches!(cache, CacheHealth::Checking)) || has_progress
         }
-        What::Shaders | What::Warm | What::WarmAll => !BUSY.load(Ordering::Acquire),
+        What::Shaders | What::WarmAll | What::ShaderPack => !BUSY.load(Ordering::Acquire),
         What::ClearCaches => !BUSY.load(Ordering::Acquire) && !matches!(cache, CacheHealth::Checking),
         What::CheckUpdates => !UPDATE_CHECKING.load(Ordering::Acquire),
         What::OverrideClearAll => !overrides::parse_extra(&c.extra).is_empty(),
@@ -918,14 +952,14 @@ fn usable(what: What, c: &Choices, cache: CacheHealth, has_progress: bool) -> bo
 
 fn warm_jobs_for(cache: CacheHealth) -> Vec<Job> {
     match cache {
-        CacheHealth::Cold => vec![Job::Shaders, Job::Warm],
+        CacheHealth::Cold => vec![Job::Shaders, Job::WarmAll],
         CacheHealth::NeedsWork(c) => {
             let mut jobs = Vec::new();
             if !c.shaders_fresh {
                 jobs.push(Job::Shaders);
             }
-            if !c.shaders_fresh || c.used_missing > 0 {
-                jobs.push(Job::Warm);
+            if !c.shaders_fresh || c.known_missing > 0 {
+                jobs.push(Job::WarmAll);
             }
             jobs
         }
@@ -937,28 +971,23 @@ fn cache_summary(health: CacheHealth) -> (String, u32) {
     match health {
         CacheHealth::Checking => ("正在检查缓存…".into(), SUBTEXT),
         CacheHealth::Cold => ("缓存为空 \u{2014} 需要翻译并预热".into(), AMBER),
-        CacheHealth::NeedsWork(c) => match (!c.shaders_fresh, c.used_missing > 0) {
+        CacheHealth::NeedsWork(c) => match (!c.shaders_fresh, c.known_missing > 0) {
             (true, true) => (
-                format!("着色器已过期 \u{00b7} {} 条已用管线待预热", fmt_num(c.used_missing)),
+                format!("着色器已过期 \u{00b7} {} 条管线待预热", fmt_num(c.known_missing)),
                 AMBER,
             ),
             (true, false) => ("当前设置下着色器已过期".into(), AMBER),
             (false, true) => (
-                format!("{} / {} 条已用管线需要预热", fmt_num(c.used_missing), fmt_num(c.used_total)),
+                format!("{} / {} 条管线需要预热", fmt_num(c.known_missing), fmt_num(c.known_total)),
                 AMBER,
             ),
             (false, false) => ("已是最新".into(), GOOD),
         },
         CacheHealth::Warm(c) => {
-            if c.used_total > 0 {
-                (format!("预热 \u{00b7} {} 条管线", fmt_num(c.used_total)), GOOD)
-            } else if c.known_total > 0 && c.known_missing * 10 < c.known_total {
-                // 预热全部管线已编译几乎所有已知管线，但尚未记录为已用：不会再卡顿。
-                (format!("着色器就绪（{}）", fmt_num(c.shaders_count)), GOOD)
+            if c.known_total > 0 {
+                (format!("预热 \u{00b7} {} 条管线", fmt_num(c.known_total)), GOOD)
             } else {
-                // 着色器已翻译但还没有管线记录（此配置档/构建的首次运行）：
-                // 首次游戏会边玩边编译，新地点会卡顿，下次启动预热后消失。
-                ("着色器就绪 \u{00b7} 首次运行会记录管线".into(), AMBER)
+                (format!("着色器就绪（{}）", fmt_num(c.shaders_count)), GOOD)
             }
         }
     }
@@ -1366,14 +1395,19 @@ fn draw_status_strip(c: &Canvas, s: &State, idx: usize, area: [i32; 4]) {
 
     if s.tab != Tab::Play {
         let prof_name = profiles::display_name(&s.choices.save_profile);
-        let tag_lbl = format!("存档：{}", prof_name.to_ascii_uppercase());
+        let prof_lbl = if profiles::is_default_name(&s.choices.save_profile) {
+            "默认".to_owned()
+        } else {
+            prof_name.to_ascii_uppercase()
+        };
+        let tag_lbl = format!("存档：{prof_lbl}");
         let pw = (tag_lbl.len() as i32 * 6 + 18).clamp(84, 190);
         let chip = [area[0] + 226, area[1] + 11, pw, 20];
         c.slate_panel(chip, PANEL_BG_ARGB, BORDER_CRISP_ARGB);
         c.text(&tag_lbl, chip, 10, 700, SUBTEXT, LINE | DT_CENTER);
         let ov_n = s.override_entries.len();
         if ov_n > 0 {
-            let ov_lbl = format!("{ov_n} OVERRIDE{}", if ov_n == 1 { "" } else { "S" });
+            let ov_lbl = format!("{ov_n} 个覆盖项");
             let ow = (ov_lbl.len() as i32 * 6 + 18).clamp(84, 130);
             let ochip = [chip[0] + chip[2] + 8, area[1] + 11, ow, 20];
             c.slate_panel(ochip, 0x2200_0000 | ACCENT, 0xff664b19);
@@ -1505,7 +1539,7 @@ fn draw_play_hub(c: &Canvas, s: &State, a: &Assets) {
             if open { 0xff00_0000 | ACCENT } else if hot { BORDER_HOT_ARGB } else { BORDER_CRISP_ARGB },
         );
         let (all, at) = values_for(What::HomeProfile, &s.choices, &s.profiles);
-        let label = all.get(at).map_or("Default", String::as_str);
+        let label = all.get(at).map_or("默认", String::as_str);
         c.text(label, [dw.at[0] + 10, dw.at[1], dw.at[2] - 32, dw.at[3]], 12, 600, INK, LINE);
         c.text(
             if open { "\u{25b4}" } else { "\u{25be}" },
@@ -1583,9 +1617,9 @@ fn draw_play_hub(c: &Canvas, s: &State, a: &Assets) {
         let has_warn = !exe_ok || !matches!(s.cache, CacheHealth::Warm(_) | CacheHealth::Checking) || s.pagefile.needs_attention();
         c.text("着色器与缓存", [w.at[0] + 22, w.at[1] + 14, 150, 16], 10, 700, DIM, LINE);
         let action_hint = if !exe_ok {
-            "Browse \u{203a}"
+            "浏览 \u{203a}"
         } else if s.pagefile.needs_attention() && matches!(s.cache, CacheHealth::Warm(_)) {
-            "Fix \u{203a}"
+            "修复 \u{203a}"
         } else {
             "查看 \u{203a}"
         };
@@ -1650,7 +1684,7 @@ fn short_row_desc(what: What) -> Option<&'static str> {
         What::Kbm => "完整 PC 键鼠：1:1 原始鼠标镜头、W/S 驾驶与载具自由镜头（F2/` 锁定鼠标）。",
         What::Prompts => "游戏内 HUD 按键图标（自动在游戏中动态切换、Xbox、PlayStation 或键盘）。",
         What::PhoneYoutube => "在游戏内 3D 手机中添加 WebView2 的 YouTube 和 DuckDuckGo 应用。",
-        What::Prepare => "启动前自动翻译过期着色器并预热已用管线。",
+        What::Prepare => "启动前自动翻译过期着色器并预热全部已知管线。",
         What::Log => "在 %LOCALAPPDATA%\\revictory\\logs 保存每次运行的诊断日志。",
         What::LogStats => "记录帧节奏（p99/1% low）、超过 50ms 的卡顿尖峰、GPU 计时、显存与内存明细。",
         What::Threads => "按 CPU 核心数缩放的并行命令列表翻译线程预算。",
@@ -1763,7 +1797,7 @@ fn draw_button(c: &Canvas, w: &Widget, rect: [i32; 4], s: &State, on: bool, hot:
     let is_active_preset = (w.what == What::PresetFast && !s.choices.safe()) || (w.what == What::Safe && s.choices.safe());
     let needs_action = on
         && ((w.what == What::Shaders && s.cache.needs_shaders())
-            || (w.what == What::Warm && s.cache.needs_warm())
+            || (w.what == What::WarmAll && s.cache.needs_warm())
             || (w.what == What::ToolsPagefile && s.pagefile.needs_attention()));
 
     if w.what == What::AdvancedToggle {
@@ -2092,6 +2126,74 @@ fn draw_overrides_tab(c: &Canvas, s: &State) {
     c.text(&count_lbl, [OV_TABLE_X + OV_TABLE_W - 180, OV_TABLE_Y + OV_TABLE_H + 10, 180, 18], 11, 600, DIM, LINE | DT_RIGHT);
 }
 
+fn draw_shader_pack_modal(c: &Canvas, modal: &ShaderPackModal) {
+    c.fill_rect_argb([0, TOP_H, WIDTH, HEIGHT - TOP_H], 0xc807080b);
+
+    let box_rect = [SP_MODAL_X, SP_MODAL_Y, SP_MODAL_W, SP_MODAL_H];
+    c.round_argb([SP_MODAL_X - 2, SP_MODAL_Y + 6, SP_MODAL_W + 4, SP_MODAL_H + 4], 3, 0x90030406);
+    c.slate_panel(box_rect, 0xff101319, 0xff00_0000 | ACCENT);
+
+    // Header
+    c.fill_rect_argb([SP_MODAL_X + 16, SP_MODAL_Y + 15, 2, 13], 0xff00_0000 | ACCENT);
+    c.text("优化着色器包", [SP_MODAL_X + 26, SP_MODAL_Y + 10, 360, 22], 12, 700, INK, LINE);
+    if modal.hot_close {
+        c.slate_panel(SP_CLOSE_RECT, PANEL_HOVER_ARGB, BORDER_HOT_ARGB);
+    }
+    c.text("\u{2715}", SP_CLOSE_RECT, 12, 700, if modal.hot_close { INK } else { DIM }, LINE | DT_CENTER);
+    c.line_argb(SP_MODAL_X, SP_MODAL_Y + 42, SP_MODAL_X + SP_MODAL_W, SP_MODAL_Y + 42, 1.0, HAIRLINE_ARGB);
+
+    // Body copy
+    let pad_x = SP_MODAL_X + 22;
+    let text_w = SP_MODAL_W - 44;
+    let headline = if modal.installed_count == 0 {
+        "下载优化着色器包以提升性能？".to_owned()
+    } else {
+        format!(
+            "已安装优化着色器包（{} 个着色器）。",
+            fmt_num(modal.installed_count)
+        )
+    };
+    let detail = if modal.installed_count == 0 {
+        "从 GitHub 下载预优化的 DXIL 着色器（约 77 MB）到 victory.exe 旁的 shader-replace\\ 目录，以提升游戏中的 GPU 帧率。"
+    } else {
+        "从 GitHub 下载最新的 shader-replace.zip（约 77 MB），以更新或修复已安装的优化着色器？"
+    };
+    let footnote = if modal.first_launch {
+        "之后可随时在 设置 \u{2192} 引擎与缓存 中下载或更新此包。".to_owned()
+    } else {
+        format!("安装目录：{}", shader_pack::target_dir().display())
+    };
+    c.text(&headline, [pad_x, SP_MODAL_Y + 58, text_w, 24], 14, 700, INK, LINE);
+    c.text(detail, [pad_x, SP_MODAL_Y + 90, text_w, 60], 12, 400, SUBTEXT, DT_WORDBREAK | DT_NOPREFIX);
+    c.text(&footnote, [pad_x, SP_MODAL_Y + 156, text_w, 34], 11, 400, DIM, DT_WORDBREAK | DT_NOPREFIX);
+
+    c.line_argb(
+        SP_MODAL_X,
+        SP_MODAL_Y + SP_MODAL_H - 68,
+        SP_MODAL_X + SP_MODAL_W,
+        SP_MODAL_Y + SP_MODAL_H - 68,
+        1.0,
+        HAIRLINE_ARGB,
+    );
+
+    // Secondary button ("NOT NOW" / "CANCEL")
+    let cancel_bg = if modal.hot_cancel { PANEL_HOVER_ARGB } else { SIDEBAR_BG_ARGB };
+    let cancel_border = if modal.hot_cancel { BORDER_HOT_ARGB } else { BORDER_CRISP_ARGB };
+    c.slate_panel(SP_CANCEL_RECT, cancel_bg, cancel_border);
+    let cancel_label = if modal.first_launch { "暂不" } else { "取消" };
+    c.text(cancel_label, SP_CANCEL_RECT, 11, 700, if modal.hot_cancel { INK } else { SUBTEXT }, LINE | DT_CENTER);
+
+    // Primary button ("DOWNLOAD & INSTALL" / "UPDATE PACK")
+    let confirm_bg = if modal.hot_confirm { 0xff00_0000 | ACCENT_HOT } else { 0xff00_0000 | ACCENT };
+    c.slate_panel(SP_CONFIRM_RECT, confirm_bg, 0xff00_0000 | ACCENT_HOT);
+    let confirm_label = if modal.installed_count == 0 {
+        "下载并安装"
+    } else {
+        "更新着色器包"
+    };
+    c.text(confirm_label, SP_CONFIRM_RECT, 11, 700, 0x0b0d11, LINE | DT_CENTER);
+}
+
 fn draw_override_modal(c: &Canvas, s: &State, modal: &OverrideModal) {
     // Dim backdrop over the launcher stage (leaves top bar clickable only to dismiss).
     c.fill_rect_argb([0, TOP_H, WIDTH, HEIGHT - TOP_H], 0xc807080b);
@@ -2327,7 +2429,7 @@ fn draw_settings(c: &Canvas, s: &State) {
             c.slate_panel(upd_box, PANEL_BG_ARGB, HAIRLINE_ARGB);
             c.fill_rect_argb([upd_box[0] + 16, upd_box[1] + 24, 6, 6], 0xff00_0000 | GOOD);
             c.text(
-                concat!("ReVIctory Launcher  v", env!("CARGO_PKG_VERSION")),
+                concat!("ReVIctory 启动器  v", env!("CARGO_PKG_VERSION")),
                 [upd_box[0] + 32, upd_box[1] + 9, 320, 18],
                 12,
                 700,
@@ -2423,7 +2525,7 @@ fn draw_settings(c: &Canvas, s: &State) {
                     "请先运行“翻译着色器”",
                     AMBER,
                     "尚无记录".into(),
-                    "首次游戏或“预热全部管线”后生成".into(),
+                    "运行一次，或使用“预热全部管线”".into(),
                     DIM,
                     AMBER,
                 ),
@@ -2435,12 +2537,12 @@ fn draw_settings(c: &Canvas, s: &State) {
                     } else {
                         ("未翻译".into(), "请先运行“翻译着色器”", AMBER)
                     };
-                    let (pv, ps, pc) = if cnt.used_total == 0 {
+                    let (pv, ps, pc) = if cnt.known_total == 0 {
                         ("尚无记录".into(), "运行一次，或使用“预热全部管线”".into(), DIM)
-                    } else if cnt.used_missing > 0 {
-                        (format!("{} 条待预热", fmt_num(cnt.used_missing)), format!("已记录 {} 条已用管线", fmt_num(cnt.used_total)), AMBER)
+                    } else if cnt.known_missing > 0 {
+                        (format!("{} 条待预热", fmt_num(cnt.known_missing)), format!("共记录 {} 条已知管线", fmt_num(cnt.known_total)), AMBER)
                     } else {
-                        (format!("{}/{} 已预热", fmt_num(cnt.used_total), fmt_num(cnt.used_total)), "可以无卡顿启动".into(), GOOD)
+                        (format!("{}/{} 已预热", fmt_num(cnt.known_total), fmt_num(cnt.known_total)), "可以无卡顿启动".into(), GOOD)
                     };
                     let sc_bar = if matches!(s.cache, CacheHealth::Warm(_)) { GOOD } else { AMBER };
                     (sv, ss, sc, pv, ps, pc, sc_bar)
@@ -2457,7 +2559,7 @@ fn draw_settings(c: &Canvas, s: &State) {
             let mid_x = cache_box[0] + 428;
             c.line_argb(mid_x, cache_box[1] + 16, mid_x, cache_box[1] + 74, 1.0, HAIRLINE_SOFT_ARGB);
 
-            c.text("已用管线", [mid_x + 20, cache_box[1] + 14, 380, 15], 10, 700, FAINT, LINE);
+            c.text("已知管线", [mid_x + 20, cache_box[1] + 14, 380, 15], 10, 700, FAINT, LINE);
             c.text(&pl_val, [mid_x + 20, cache_box[1] + 33, 390, 22], 14, 700, pl_col, LINE);
             c.text(&pl_sub, [mid_x + 20, cache_box[1] + 55, 390, 16], 11, 400, DIM, LINE);
 
@@ -2590,14 +2692,15 @@ fn draw_profiles(c: &Canvas, s: &State) {
         }
 
         // Sharp rectangular initial badge.
+        let row_name = if p.is_default { "默认" } else { p.name.as_str() };
         let av = [r[0] + 14, r[1] + 10, 36, 36];
         c.slate_panel(av, if is_active { 0xff00_0000 | ACCENT } else { INPUT_BG_ARGB }, if is_active { 0xff00_0000 | ACCENT } else { BORDER_CRISP_ARGB });
-        let initial = p.name.chars().next().unwrap_or('P').to_ascii_uppercase().to_string();
+        let initial = row_name.chars().next().unwrap_or('P').to_ascii_uppercase().to_string();
         c.text(&initial, av, 14, 700, if is_active { INK_DARK } else { INK }, LINE | DT_CENTER);
 
         // Name + sharp status tags.
-        c.text(&p.name, [r[0] + 64, r[1] + 9, 320, 20], 14, 700, INK, LINE);
-        let mut bx = r[0] + 64 + (p.name.len() as i32 * 8 + 16).min(240);
+        c.text(row_name, [r[0] + 64, r[1] + 9, 320, 20], 14, 700, INK, LINE);
+        let mut bx = r[0] + 64 + (row_name.chars().count() as i32 * 14 + 16).min(240);
         if is_active {
             let chip = [bx, r[1] + 10, 62, 18];
             c.slate_panel(chip, 0x2000_0000 | GOOD, 0xff00_0000 | GOOD);
@@ -2644,7 +2747,8 @@ fn draw_profiles(c: &Canvas, s: &State) {
     let bar = [76, 480, 1000, 62];
     c.slate_panel(bar, SIDEBAR_BG_ARGB, HAIRLINE_ARGB);
     if let Some(p) = active_profile(&s.choices, &s.profiles) {
-        c.text(&format!("已选择：{}", p.name), [bar[0] + 18, bar[1] + 11, 420, 18], 13, 700, INK, LINE);
+        let selected_name = if p.is_default { "默认" } else { p.name.as_str() };
+        c.text(&format!("已选择：{selected_name}"), [bar[0] + 18, bar[1] + 11, 420, 18], 13, 700, INK, LINE);
         let storage = if p.is_default {
             "旧版 saves/ 文件夹（受保护）"
         } else {
@@ -2744,6 +2848,10 @@ fn draw(c: &Canvas, s: &State) {
         draw_override_modal(c, s, modal);
     }
 
+    if let Some(modal) = &s.shader_pack_modal {
+        draw_shader_pack_modal(c, modal);
+    }
+
     if let Some(drop) = &s.open_dropdown {
         draw_dropdown_popup(c, drop);
     }
@@ -2788,7 +2896,7 @@ fn again(window: HWND) {
 
 fn sync_edits(window: HWND, tab: Tab, sub: SettingsSub) {
     let (modal_open, editing_rect) = with(|s| {
-        let modal_open = s.override_modal.is_some();
+        let modal_open = s.override_modal.is_some() || s.shader_pack_modal.is_some();
         let editing_rect = if !modal_open && tab == Tab::Settings && sub == SettingsSub::Overrides {
             s.override_editing.and_then(|row_i| {
                 let vis_i = row_i.checked_sub(s.override_scroll)?;
@@ -2891,6 +2999,66 @@ fn begin_override_edit(window: HWND, row_i: usize) {
         }
     }
     again(window);
+}
+
+fn open_shader_pack_modal(window: HWND, first_launch: bool) {
+    commit_override_edit(window);
+    let installed_count = shader_pack::installed_count();
+    with(|s| {
+        s.open_dropdown = None;
+        s.override_modal = None;
+        s.shader_pack_modal = Some(ShaderPackModal {
+            installed_count,
+            first_launch,
+            hot_close: false,
+            hot_confirm: false,
+            hot_cancel: false,
+        });
+    });
+    if let Some((tab, sub)) = with(|s| (s.tab, s.settings_sub)) {
+        sync_edits(window, tab, sub);
+    }
+    again(window);
+}
+
+fn close_shader_pack_modal(window: HWND, mark_prompted: bool) {
+    let mut should_save = false;
+    let closed = with(|s| {
+        let was = s.shader_pack_modal.take();
+        if mark_prompted && !s.choices.shader_pack_prompted {
+            s.choices.shader_pack_prompted = true;
+            should_save = true;
+        }
+        was.is_some()
+    })
+    .unwrap_or(false);
+    if should_save {
+        let _ = keep(&chosen(window));
+    }
+    if closed {
+        if let Some((tab, sub)) = with(|s| (s.tab, s.settings_sub)) {
+            sync_edits(window, tab, sub);
+        }
+        again(window);
+    }
+}
+
+fn start_shader_pack_install(window: HWND) {
+    close_shader_pack_modal(window, true);
+    if BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    CANCELLED.store(false, Ordering::Release);
+    status(window, "正在下载优化着色器包（约 77 MB）…");
+    again(window);
+    let hwnd = window as usize;
+    std::thread::spawn(move || {
+        let res = shader_pack::download_and_install(hwnd as HWND).map_err(|e| format!("{e:#}"));
+        progress(hwnd as HWND, None);
+        *SHADER_PACK_RESULT.lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
+        // SAFETY: posts completion back to our launcher window.
+        unsafe { PostMessageW(hwnd as HWND, SHADER_PACK_DONE, 0, 0) };
+    });
 }
 
 fn open_override_modal(window: HWND) {
@@ -3198,7 +3366,11 @@ fn apply_dropdown_choice(window: HWND, what: What, idx: usize) {
         choose_for(what, idx, &mut s.choices, &s.profiles);
         s.open_dropdown = None;
         if what == What::HomeProfile {
-            let active = profiles::display_name(&s.choices.save_profile);
+            let active = if profiles::is_default_name(&s.choices.save_profile) {
+                "默认".to_owned()
+            } else {
+                profiles::display_name(&s.choices.save_profile)
+            };
             s.status = format!("当前存档配置档：{active}");
             Some(s.choices.clone())
         } else {
@@ -3923,6 +4095,7 @@ fn act(window: HWND, what: What) {
                     adapter: cur.adapter,
                     save_profile: cur.save_profile,
                     prompts: cur.prompts,
+                    shader_pack_prompted: cur.shader_pack_prompted,
                     ..Choices::default_for(vendor)
                 },
             );
@@ -3995,8 +4168,13 @@ fn act(window: HWND, what: What) {
             return;
         }
         What::Shaders => vec![Job::Shaders],
-        What::Warm => vec![Job::Warm],
         What::WarmAll => vec![Job::WarmAll],
+        What::ShaderPack => {
+            if !BUSY.load(Ordering::Acquire) {
+                open_shader_pack_modal(window, false);
+            }
+            return;
+        }
         w if is_play(w) && with(|s| s.progress.is_some()).unwrap_or(false) => {
             cancel();
             status(window, "正在取消…");
@@ -4012,7 +4190,7 @@ fn act(window: HWND, what: What) {
             match cache {
                 CacheHealth::Checking => return,
                 CacheHealth::Cold | CacheHealth::NeedsWork(_) => warm_jobs_for(cache),
-                CacheHealth::Warm(_) if prepare => vec![Job::Shaders, Job::Warm, Job::Play],
+                CacheHealth::Warm(_) if prepare => vec![Job::Shaders, Job::WarmAll, Job::Play],
                 CacheHealth::Warm(_) => vec![Job::Play],
             }
         }
@@ -4025,7 +4203,7 @@ fn act(window: HWND, what: What) {
     if let Err(e) = keep(&c) {
         say(window, &format!("设置无法保存：{e:#}"));
     }
-    if jobs.iter().any(|j| matches!(j, Job::Warm | Job::WarmAll | Job::Play)) && agility::needs_install() {
+    if jobs.iter().any(|j| matches!(j, Job::WarmAll | Job::Play)) && agility::needs_install() {
         match agility::prompt_before_launch(window) {
             PromptChoice::Install => {
                 start_agility_install(window);
@@ -4057,6 +4235,19 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                     let next_hot = drop.item_at(x, y);
                     let diff = drop.hot_item != next_hot;
                     drop.hot_item = next_hot;
+                    return diff;
+                }
+                if let Some(modal) = &mut s.shader_pack_modal {
+                    let hit = |r: [i32; 4]| (r[0]..r[0] + r[2]).contains(&x) && (r[1]..r[1] + r[3]).contains(&y);
+                    let next_close = hit(SP_CLOSE_RECT);
+                    let next_confirm = hit(SP_CONFIRM_RECT);
+                    let next_cancel = hit(SP_CANCEL_RECT);
+                    let diff = modal.hot_close != next_close
+                        || modal.hot_confirm != next_confirm
+                        || modal.hot_cancel != next_cancel;
+                    modal.hot_close = next_close;
+                    modal.hot_confirm = next_confirm;
+                    modal.hot_cancel = next_cancel;
                     return diff;
                 }
                 if let Some(modal) = &mut s.override_modal {
@@ -4110,6 +4301,11 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                     modal.hot_close = false;
                     modal.hot_cat = false;
                 }
+                if let Some(modal) = &mut s.shader_pack_modal {
+                    modal.hot_close = false;
+                    modal.hot_confirm = false;
+                    modal.hot_cancel = false;
+                }
                 if let Some(drop) = &mut s.open_dropdown {
                     drop.hot_item = None;
                 }
@@ -4131,6 +4327,9 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                     let diff = next != drop.scroll;
                     drop.scroll = next;
                     return diff;
+                }
+                if s.shader_pack_modal.is_some() {
+                    return false;
                 }
                 if let Some(modal) = &mut s.override_modal {
                     let max_s = modal.max_scroll(modal.rows().len());
@@ -4203,6 +4402,36 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                         return 0;
                     }
                 }
+            }
+
+            // If the Optimized Shader Pack modal is open, it owns clicks on the stage.
+            enum SpClick {
+                Confirm,
+                Dismiss,
+                Inside,
+            }
+            let sp_click = with(|s| {
+                s.shader_pack_modal.as_ref()?;
+                let hit = |r: [i32; 4]| (r[0]..r[0] + r[2]).contains(&x) && (r[1]..r[1] + r[3]).contains(&y);
+                if hit(SP_CONFIRM_RECT) {
+                    Some(SpClick::Confirm)
+                } else if hit(SP_CLOSE_RECT) || hit(SP_CANCEL_RECT) || !ShaderPackModal::contains(x, y) {
+                    Some(SpClick::Dismiss)
+                } else {
+                    Some(SpClick::Inside)
+                }
+            })
+            .flatten();
+
+            if let Some(sc) = sp_click {
+                if !back {
+                    match sc {
+                        SpClick::Confirm => start_shader_pack_install(window),
+                        SpClick::Dismiss => close_shader_pack_modal(window, true),
+                        SpClick::Inside => {}
+                    }
+                }
+                return 0;
             }
 
             // If the `+ Add Override` modal is open, it owns clicks on the stage.
@@ -4352,6 +4581,14 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                     if let Some(drop) = &s.open_dropdown {
                         return if drop.item_at(cx, cy).is_some() { 1 } else { 0 };
                     }
+                    if s.shader_pack_modal.is_some() {
+                        let hit = |r: [i32; 4]| (r[0]..r[0] + r[2]).contains(&cx) && (r[1]..r[1] + r[3]).contains(&cy);
+                        return if hit(SP_CLOSE_RECT) || hit(SP_CONFIRM_RECT) || hit(SP_CANCEL_RECT) {
+                            1
+                        } else {
+                            0
+                        };
+                    }
                     if let Some(modal) = &s.override_modal {
                         let on_close = (MODAL_CLOSE_RECT[0]..MODAL_CLOSE_RECT[0] + MODAL_CLOSE_RECT[2]).contains(&cx)
                             && (MODAL_CLOSE_RECT[1]..MODAL_CLOSE_RECT[1] + MODAL_CLOSE_RECT[3]).contains(&cy);
@@ -4436,6 +4673,10 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             0
         }
         WM_KEYDOWN if w == usize::from(VK_RETURN) => {
+            if with(|s| s.shader_pack_modal.is_some()).unwrap_or(false) {
+                start_shader_pack_install(window);
+                return 0;
+            }
             if with(|s| s.override_editing.is_some()).unwrap_or(false) {
                 commit_override_edit(window);
                 // SAFETY: return focus to launcher window after committing inline value.
@@ -4464,6 +4705,10 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             let closed_drop = with(|s| s.open_dropdown.take().is_some()).unwrap_or(false);
             if closed_drop {
                 again(window);
+                return 0;
+            }
+            if with(|s| s.shader_pack_modal.is_some()).unwrap_or(false) {
+                close_shader_pack_modal(window, true);
                 return 0;
             }
             if with(|s| s.override_modal.is_some()).unwrap_or(false) {
@@ -4497,13 +4742,18 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 && agility::prompt_on_startup(window)
             {
                 start_agility_install(window);
+            } else {
+                // SAFETY: posts first-launch shader pack offer after Agility check.
+                unsafe { PostMessageW(window, SHADER_PACK_CHECK, 0, 0) };
             }
             0
         }
         AGILITY_DONE => {
             BUSY.store(false, Ordering::Release);
+            let mut ok = false;
             if let Some(result) = AGILITY_RESULT.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 if result.is_ok() {
+                    ok = true;
                     status(
                         window,
                         &format!("D3D12 Agility SDK {} 已安装，可以启动。", agility::SDK_VERSION),
@@ -4513,6 +4763,55 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 }
                 again(window);
                 agility::notify_result(window, &result);
+            }
+            if ok {
+                // SAFETY: offer optimized shader pack once Agility finishes installing.
+                unsafe { PostMessageW(window, SHADER_PACK_CHECK, 0, 0) };
+            }
+            0
+        }
+        SHADER_PACK_CHECK => {
+            let should_offer = !BUSY.load(Ordering::Acquire)
+                && with(|s| !s.choices.shader_pack_prompted && s.shader_pack_modal.is_none()).unwrap_or(false)
+                && !shader_pack::is_installed();
+            if should_offer {
+                open_shader_pack_modal(window, true);
+            }
+            0
+        }
+        SHADER_PACK_DONE => {
+            BUSY.store(false, Ordering::Release);
+            if let Some(result) = SHADER_PACK_RESULT.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                match result {
+                    Result::Ok(stats) => {
+                        status(
+                            window,
+                            &format!(
+                                "已安装优化着色器包（{} 个着色器，{:.1} MB）。点击“先预热”开始编译。",
+                                fmt_num(stats.written),
+                                stats.bytes as f64 / (1024.0 * 1024.0),
+                            ),
+                        );
+                        refresh_cache(window);
+                    }
+                    Err(err) if err.eq_ignore_ascii_case("cancelled") => {
+                        status(window, "着色器包下载已取消。");
+                    }
+                    Err(err) => {
+                        status(window, "优化着色器包下载失败。");
+                        say(
+                            window,
+                            &format!(
+                                "无法下载优化着色器包：\n{err}\n\n\
+                                 可随时在 设置 \u{2192} 引擎与缓存 \u{2192} 着色器包 中重试，\
+                                 或手动解压：\n{}\n到：\n{}",
+                                shader_pack::DOWNLOAD_URL,
+                                shader_pack::target_dir().display(),
+                            ),
+                        );
+                    }
+                }
+                again(window);
             }
             0
         }
@@ -4731,6 +5030,7 @@ pub(super) fn run() -> Result<()> {
         override_editing: None,
         override_hot: None,
         override_modal: None,
+        shader_pack_modal: None,
         open_dropdown: None,
         selected: first_inspectable(SettingsSub::Display),
         status: ready.to_owned(),
@@ -4826,6 +5126,7 @@ impl State {
             override_editing: self.override_editing,
             override_hot: self.override_hot,
             override_modal: self.override_modal.clone(),
+            shader_pack_modal: self.shader_pack_modal.clone(),
             open_dropdown: self.open_dropdown.clone(),
             selected: self.selected,
             status: self.status.clone(),
@@ -4868,6 +5169,7 @@ mod tests {
             override_editing: None,
             override_hot: None,
             override_modal: None,
+            shader_pack_modal: None,
             open_dropdown: None,
             selected: first_inspectable(sub),
             status: "就绪。".into(),
@@ -5001,38 +5303,32 @@ mod tests {
 
     #[test]
     fn cache_summary_warns_when_no_pipeline_is_recorded() {
-        let first_run = CacheHealth::Warm(crate::launcher::CacheCounts {
+        let partial = CacheHealth::NeedsWork(crate::launcher::CacheCounts {
             shaders_fresh: true,
             shaders_any: true,
             shaders_count: 25_985,
-            used_total: 0,
-            used_missing: 0,
             known_total: 83_702,
             known_missing: 80_874,
         });
-        let (msg, col) = cache_summary(first_run);
-        assert!(msg.contains("首次运行会记录管线"), "{msg}");
+        let (msg, col) = cache_summary(partial);
+        assert!(msg.contains("条管线需要预热"), "{msg}");
         assert_eq!(col, AMBER);
         let warmed_all = CacheHealth::Warm(crate::launcher::CacheCounts {
             shaders_fresh: true,
             shaders_any: true,
             shaders_count: 25_985,
-            used_total: 0,
-            used_missing: 0,
             known_total: 84_000,
             known_missing: 0,
         });
         assert_eq!(cache_summary(warmed_all).1, GOOD);
-        let warm = CacheHealth::Warm(crate::launcher::CacheCounts {
+        let no_known = CacheHealth::Warm(crate::launcher::CacheCounts {
             shaders_fresh: true,
             shaders_any: true,
             shaders_count: 25_985,
-            used_total: 2_100,
-            used_missing: 0,
-            known_total: 84_000,
-            known_missing: 81_900,
+            known_total: 0,
+            known_missing: 0,
         });
-        assert_eq!(cache_summary(warm).1, GOOD);
+        assert_eq!(cache_summary(no_known).1, GOOD);
     }
 
     #[test]
@@ -5042,17 +5338,13 @@ mod tests {
             shaders_fresh: true,
             shaders_any: true,
             shaders_count: 15_000,
-            used_total: 2_100,
-            used_missing: 0,
             known_total: 84_000,
-            known_missing: 81_900,
+            known_missing: 0,
         });
         let warm_only = CacheHealth::NeedsWork(crate::launcher::CacheCounts {
             shaders_fresh: true,
             shaders_any: true,
             shaders_count: 15_000,
-            used_total: 2_100,
-            used_missing: 120,
             known_total: 84_000,
             known_missing: 82_020,
         });
@@ -5060,8 +5352,6 @@ mod tests {
             shaders_fresh: false,
             shaders_any: true,
             shaders_count: 0,
-            used_total: 2_100,
-            used_missing: 2_100,
             known_total: 84_000,
             known_missing: 84_000,
         });
@@ -5070,9 +5360,9 @@ mod tests {
         assert!(usable(What::HomePlay, &c, warm_only, false));
         assert!(usable(What::HomePlay, &c, warm, false));
         assert!(usable(What::DockPlay, &c, CacheHealth::Checking, true));
-        assert_eq!(warm_jobs_for(CacheHealth::Cold), vec![Job::Shaders, Job::Warm]);
-        assert_eq!(warm_jobs_for(stale_both), vec![Job::Shaders, Job::Warm]);
-        assert_eq!(warm_jobs_for(warm_only), vec![Job::Warm]);
+        assert_eq!(warm_jobs_for(CacheHealth::Cold), vec![Job::Shaders, Job::WarmAll]);
+        assert_eq!(warm_jobs_for(stale_both), vec![Job::Shaders, Job::WarmAll]);
+        assert_eq!(warm_jobs_for(warm_only), vec![Job::WarmAll]);
         assert!(warm_jobs_for(warm).is_empty());
     }
 
@@ -5148,10 +5438,8 @@ mod tests {
             shaders_fresh: true,
             shaders_any: true,
             shaders_count: 15_000,
-            used_total: 2_100,
-            used_missing: 0,
             known_total: 84_000,
-            known_missing: 81_900,
+            known_missing: 0,
         });
 
         let sample_overrides = vec![
@@ -5176,6 +5464,7 @@ mod tests {
                     override_editing: None,
                     override_hot: None,
                     override_modal: None,
+                    shader_pack_modal: None,
                     open_dropdown: None,
                     selected: None,
                     status: "就绪。".into(),
@@ -5203,6 +5492,7 @@ mod tests {
                     override_editing: None,
                     override_hot: None,
                     override_modal: None,
+                    shader_pack_modal: None,
                     open_dropdown: None,
                     selected: first_inspectable(SettingsSub::Display),
                     status: "就绪。".into(),
@@ -5230,6 +5520,7 @@ mod tests {
                     override_editing: None,
                     override_hot: None,
                     override_modal: None,
+                    shader_pack_modal: None,
                     open_dropdown: None,
                     selected: first_inspectable(SettingsSub::Upscaling),
                     status: "就绪。".into(),
@@ -5257,9 +5548,10 @@ mod tests {
                     override_editing: None,
                     override_hot: None,
                     override_modal: None,
+                    shader_pack_modal: None,
                     open_dropdown: None,
                     selected: first_inspectable(SettingsSub::Game),
-                    status: "Ready.".into(),
+                    status: "就绪。".into(),
                     cache: warm_cache,
                     progress: None,
                     gpu: amd_gpu.clone(),
@@ -5284,9 +5576,10 @@ mod tests {
                     override_editing: None,
                     override_hot: None,
                     override_modal: None,
+                    shader_pack_modal: None,
                     open_dropdown: None,
                     selected: first_inspectable(SettingsSub::Engine),
-                    status: "Ready.".into(),
+                    status: "就绪。".into(),
                     cache: warm_cache,
                     progress: None,
                     gpu: amd_gpu.clone(),
@@ -5311,6 +5604,7 @@ mod tests {
                     override_editing: None,
                     override_hot: None,
                     override_modal: None,
+                    shader_pack_modal: None,
                     open_dropdown: None,
                     selected: first_inspectable(SettingsSub::Engine),
                     status: "就绪。".into(),
@@ -5338,6 +5632,7 @@ mod tests {
                     override_editing: None,
                     override_hot: Some(OverrideHit::Row(0)),
                     override_modal: None,
+                    shader_pack_modal: None,
                     open_dropdown: None,
                     selected: None,
                     status: "就绪。".into(),
@@ -5365,6 +5660,41 @@ mod tests {
                     override_editing: None,
                     override_hot: None,
                     override_modal: Some(OverrideModal::default()),
+                    shader_pack_modal: None,
+                    open_dropdown: None,
+                    selected: None,
+                    status: "就绪。".into(),
+                    cache: warm_cache,
+                    progress: None,
+                    gpu: amd_gpu.clone(),
+                    gpus: vec![amd_gpu.clone().unwrap()],
+                    pagefile: pf_ok.clone(),
+                    title_data_dir: Some(PathBuf::from(r"C:\Data\7952987A")),
+                    profiles: sample_profiles.clone(),
+                },
+            ),
+            (
+                "shader_pack_modal_open",
+                State {
+                    choices: sample.clone(),
+                    tab: Tab::Play,
+                    settings_sub: SettingsSub::Display,
+                    advanced_engine: false,
+                    hot: None,
+                    hot_profile_row: None,
+                    profile_scroll: 0,
+                    override_entries: Vec::new(),
+                    override_scroll: 0,
+                    override_editing: None,
+                    override_hot: None,
+                    override_modal: None,
+                    shader_pack_modal: Some(ShaderPackModal {
+                        installed_count: 0,
+                        first_launch: true,
+                        hot_close: false,
+                        hot_confirm: true,
+                        hot_cancel: false,
+                    }),
                     open_dropdown: None,
                     selected: None,
                     status: "就绪。".into(),
@@ -5392,6 +5722,7 @@ mod tests {
                     override_editing: None,
                     override_hot: None,
                     override_modal: None,
+                    shader_pack_modal: None,
                     open_dropdown: None,
                     selected: None,
                     status: "就绪。".into(),
@@ -5419,17 +5750,18 @@ mod tests {
                     override_editing: None,
                     override_hot: None,
                     override_modal: None,
+                    shader_pack_modal: None,
                     open_dropdown: None,
                     selected: None,
-                    status: "正在预热你已用过的管线…".into(),
+                    status: "正在预热全部已知管线…".into(),
                     cache: CacheHealth::Checking,
                     progress: Some(Progress {
                         step: 2,
                         steps: 2,
-                        title: "正在预热你已用过的管线".into(),
+                        title: "正在预热全部已知管线".into(),
                         done: 1_280,
                         total: 2_000,
-                        detail: "1,280 / 2,000 \u{00b7} 420 cached, 860 compiled \u{00b7} 14s".into(),
+                        detail: "1,280 / 2,000 \u{00b7} 420 已缓存，860 已编译 \u{00b7} 14 秒".into(),
                     }),
                     gpu: nv_gpu,
                     gpus: Vec::new(),

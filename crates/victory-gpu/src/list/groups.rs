@@ -1830,10 +1830,10 @@ mod gpu {
             subresources: [0; 6],
             flags: 0,
         });
-        assert_eq!(
-            plan_with_info(&[depth_item], true, true, |_| Texture::Plain),
-            (Plan::Drain(Why::Target), false)
-        );
+        assert!(matches!(
+            plan_with_info(&[depth_item.clone()], true, true, |_| Texture::Plain),
+            (Plan::Global(_), true)
+        ));
 
         let Item::Texture(mut stripped_tb) = depth_item else { unreachable!() };
         stripped_tb.scopes = strip_depth_write(stripped_tb.scopes);

@@ -74,12 +74,20 @@ pub struct HookOffsets {
     pub movie_address_builder: PointerOffset,
     /// The function that assigns C text to a UI runtime string.
     pub string_assign: CodeOffset,
-    /// `GFx::Sprite::~Sprite` deleting destructor vtable slot (`+0x000`).
+    /// `AS3Support::CreateCharacterInstance` vtable slot (`+0x20`).
+    pub create_character_instance: PointerOffset,
+    /// `GFx::Sprite::~Sprite` deleting destructor vtable slot (`+0x000`, also `GFx::Sprite::vtable` base).
     pub sprite_dtor: PointerOffset,
     /// `GFx::Sprite::AdvanceFrame` vtable slot (`+0x248`).
     pub sprite_advance_frame: PointerOffset,
     /// `GFx::Sprite::ExecuteFrame0Events` vtable slot (`+0x390`).
     pub sprite_execute_frame0: PointerOffset,
+    /// `GFx::SpriteDef::vtable` offset (`0x663_74b0`).
+    pub sprite_def_vtable: PointerOffset,
+    /// `GFx::MovieDataDef::vtable` offset (`0x663_65e0`).
+    pub movie_data_def_vtable: PointerOffset,
+    /// `GFx::LoadTaskData::vtable` offset (`0x663_6690`).
+    pub load_task_data_vtable: PointerOffset,
     /// `GFx::Sprite::GotoFrame` code address (for live mid-game Auto swapping).
     pub sprite_goto_frame: CodeOffset,
     /// `GFx::Sprite::SetPlayState` code address (keeps icon sprites in the play list).

@@ -412,9 +412,13 @@ pub fn run(
                 let offsets = HookOffsets {
                     movie_address_builder: PointerOffset(0x62f_3388),
                     string_assign: CodeOffset(0xeb_ba60),
+                    create_character_instance: PointerOffset(0x663_4c40),
                     sprite_dtor: PointerOffset(0x663_7080),
                     sprite_advance_frame: PointerOffset(0x663_72c8),
                     sprite_execute_frame0: PointerOffset(0x663_7410),
+                    sprite_def_vtable: PointerOffset(0x663_74b0),
+                    movie_data_def_vtable: PointerOffset(0x663_65e0),
+                    load_task_data_vtable: PointerOffset(0x663_6690),
                     sprite_goto_frame: CodeOffset(0xb5_7320),
                     sprite_set_play_state: CodeOffset(0xb5_7270),
                 };
@@ -431,6 +435,9 @@ pub fn run(
                 );
             }
         }
+        // Starting screen ("WELCOME TO / ReVIctory") centered logo watcher.
+        // SAFETY: the title image is mapped and stays mapped for the run.
+        unsafe { crate::boot_screen::start(image.base(), &hash) };
         // In-world 3D phone YouTube app (VICTORY_PHONE_YOUTUBE, default on).
         // SAFETY: the title image is mapped and has not started executing yet.
         unsafe { crate::phone_yt::install_if_enabled(image.base(), &hash) };

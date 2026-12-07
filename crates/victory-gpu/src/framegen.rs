@@ -2107,7 +2107,7 @@ mod tests {
             status_line()
         };
         assert!(
-            !live && line.contains(DLL) && line.contains("restart"),
+            !live && line.contains(DLL) && line.contains("重启"),
             "{line}"
         );
         set_status(Status::Off);
