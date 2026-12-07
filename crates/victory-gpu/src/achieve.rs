@@ -62,7 +62,7 @@ impl ToastStyle {
 
     pub(crate) const fn label(self) -> &'static str {
         match self {
-            ToastStyle::Auto => "Auto",
+            ToastStyle::Auto => "自动",
             ToastStyle::Xbox => "Xbox",
             ToastStyle::Ps5 => "PS5",
             ToastStyle::Steam => "Steam",

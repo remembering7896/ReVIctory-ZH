@@ -118,30 +118,30 @@ impl Action {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Action::Forward => "Forward",
-            Action::Back => "Back",
-            Action::Left => "Left",
-            Action::Right => "Right",
-            Action::LookUp => "Look up",
-            Action::LookDown => "Look down",
-            Action::LookLeft => "Look left",
-            Action::LookRight => "Look right",
-            Action::Camera => "Camera",
-            Action::LookBehind => "Look behind",
-            Action::Sprint => "Sprint",
-            Action::Jump => "Jump",
-            Action::Crouch => "Crouch",
-            Action::EnterVehicle => "Enter / exit vehicle",
-            Action::Interact => "Interact",
-            Action::Reload => "Reload",
-            Action::Cover => "Take cover",
-            Action::WeaponWheel => "Weapon wheel",
-            Action::Phone => "Phone",
-            Action::CharacterWheel => "Character wheel",
-            Action::Throw => "Throw",
-            Action::Pause => "Pause / map",
-            Action::Aim => "Aim / brake",
-            Action::Shoot => "Shoot / gas",
+            Action::Forward => "前进",
+            Action::Back => "后退",
+            Action::Left => "左移",
+            Action::Right => "右移",
+            Action::LookUp => "视角上",
+            Action::LookDown => "视角下",
+            Action::LookLeft => "视角左",
+            Action::LookRight => "视角右",
+            Action::Camera => "视角",
+            Action::LookBehind => "向后看",
+            Action::Sprint => "冲刺",
+            Action::Jump => "跳跃",
+            Action::Crouch => "蹲下",
+            Action::EnterVehicle => "进入/离开载具",
+            Action::Interact => "互动",
+            Action::Reload => "装弹",
+            Action::Cover => "进入掩体",
+            Action::WeaponWheel => "武器轮盘",
+            Action::Phone => "手机",
+            Action::CharacterWheel => "角色轮盘",
+            Action::Throw => "投掷",
+            Action::Pause => "暂停/地图",
+            Action::Aim => "瞄准/刹车",
+            Action::Shoot => "射击/油门",
         }
     }
 
@@ -149,30 +149,30 @@ impl Action {
     #[must_use]
     pub const fn hint(self) -> &'static str {
         match self {
-            Action::Forward => "Left stick up: walk and run forward",
-            Action::Back => "Left stick down: walk and run back",
-            Action::Left => "Left stick left: move left",
-            Action::Right => "Left stick right: move right",
-            Action::LookUp => "Right stick up: turn the camera up, beside the mouse",
-            Action::LookDown => "Right stick down: turn the camera down, beside the mouse",
-            Action::LookLeft => "Right stick left: turn the camera left, beside the mouse",
-            Action::LookRight => "Right stick right: turn the camera right, beside the mouse",
-            Action::Camera => "View: the camera, third person and first person",
-            Action::LookBehind => "R3: look behind, special ability, horn",
-            Action::Sprint => "A: sprint, confirm in menus",
-            Action::Jump => "X: jump, climb, vault",
-            Action::Crouch => "L3: crouch, stealth, horn",
-            Action::EnterVehicle => "Y: interact, enter and leave a vehicle",
-            Action::Interact => "D-pad right: interact, talk",
-            Action::Reload => "B: reload, back out of menus",
-            Action::Cover => "RB: take cover, handbrake",
-            Action::WeaponWheel => "LB: weapon wheel, inventory",
-            Action::Phone => "D-pad up: phone",
-            Action::CharacterWheel => "D-pad down: character wheel, minimap",
-            Action::Throw => "D-pad left: throw, context left",
-            Action::Pause => "Menu: pause, map",
-            Action::Aim => "LT: aim, brake and reverse",
-            Action::Shoot => "RT: shoot, attack, gas",
+            Action::Forward => "左摇杆上：向前走和跑",
+            Action::Back => "左摇杆下：向后走和跑",
+            Action::Left => "左摇杆左：向左移动",
+            Action::Right => "左摇杆右：向右移动",
+            Action::LookUp => "右摇杆上：向上转动镜头，可与鼠标并用",
+            Action::LookDown => "右摇杆下：向下转动镜头，可与鼠标并用",
+            Action::LookLeft => "右摇杆左：向左转动镜头，可与鼠标并用",
+            Action::LookRight => "右摇杆右：向右转动镜头，可与鼠标并用",
+            Action::Camera => "视角：切换第三人称和第一人称",
+            Action::LookBehind => "R3：向后看、特殊能力、喇叭",
+            Action::Sprint => "A：冲刺，菜单中确认",
+            Action::Jump => "X：跳跃、攀爬、翻越",
+            Action::Crouch => "L3：蹲下、潜行、喇叭",
+            Action::EnterVehicle => "Y：互动、进入/离开载具",
+            Action::Interact => "方向键右：互动、交谈",
+            Action::Reload => "B：装弹、退出菜单",
+            Action::Cover => "RB：进入掩体、手刹",
+            Action::WeaponWheel => "LB：武器轮盘、物品栏",
+            Action::Phone => "方向键上：手机",
+            Action::CharacterWheel => "方向键下：角色轮盘、小地图",
+            Action::Throw => "方向键左：投掷、左侧上下文",
+            Action::Pause => "菜单：暂停、地图",
+            Action::Aim => "LT：瞄准、刹车和倒车",
+            Action::Shoot => "RT：射击、攻击、油门",
         }
     }
 
@@ -180,13 +180,13 @@ impl Action {
     #[must_use]
     pub const fn section(self) -> &'static str {
         match self {
-            Action::Forward | Action::Back | Action::Left | Action::Right => "Movement",
+            Action::Forward | Action::Back | Action::Left | Action::Right => "移动",
             Action::LookUp
             | Action::LookDown
             | Action::LookLeft
             | Action::LookRight
             | Action::Camera
-            | Action::LookBehind => "Camera",
+            | Action::LookBehind => "镜头",
             Action::Sprint
             | Action::Jump
             | Action::Crouch
@@ -194,10 +194,10 @@ impl Action {
             | Action::Interact
             | Action::Reload
             | Action::Cover
-            | Action::WeaponWheel => "On foot & vehicle",
-            Action::Phone | Action::CharacterWheel | Action::Throw => "D-pad",
-            Action::Pause => "Menus",
-            Action::Aim | Action::Shoot => "Mouse",
+            | Action::WeaponWheel => "步行与载具",
+            Action::Phone | Action::CharacterWheel | Action::Throw => "方向键",
+            Action::Pause => "菜单",
+            Action::Aim | Action::Shoot => "鼠标",
         }
     }
 
