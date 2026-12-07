@@ -1300,7 +1300,7 @@ mod warning_tests {
     #[test]
     fn other_programs_taking_the_processor_are_named() {
         let s = Stats { cpu_pct: 99.0, cpu_game_pct: 50.0, ..Stats::default() };
-        assert_eq!(memory_warnings(&s), ["Other programs: 49% of the processor"]);
+        assert_eq!(memory_warnings(&s), ["其它程序占用处理器 49%"]);
         // A game using the processor itself is no warning.
         let s = Stats { cpu_pct: 99.0, cpu_game_pct: 95.0, ..Stats::default() };
         assert!(memory_warnings(&s).is_empty());
@@ -7608,7 +7608,7 @@ pub(crate) mod tests {
     fn video_memory_keeps_budget_capacity_and_usage_distinct() {
         let lines = video_memory_lines(Some((17 << 30, 16 << 30)), Some(24 << 30), Some(1 << 29));
         assert_eq!(lines, ["17.0 / 16.0 GiB 预算", "容量 24.0 GiB · 共享 0.5 GiB"]);
-        assert_eq!(video_memory_lines(None, None, Some(0))[0], "N/A / N/A GiB 预算");
+        assert_eq!(video_memory_lines(None, None, Some(0))[0], "无 / 无 GiB 预算");
     }
 
     #[test]
@@ -7635,7 +7635,7 @@ pub(crate) mod tests {
         assert_eq!(current_fps_cap_label(true, 0.0), "不限制");
         assert_eq!(current_fps_cap_label(true, 16.667), "60 帧（16.7 ms）");
         assert_eq!(current_fps_cap_label(true, 33.333), "30 帧（33.3 ms）");
-        assert_eq!(current_fps_cap_label(true, 10.0), "100 FPS  (10.0 ms)");
+        assert_eq!(current_fps_cap_label(true, 10.0), "100 帧（10.0 ms）");
     }
 
     #[test]
@@ -7657,7 +7657,7 @@ pub(crate) mod tests {
         // The action the page waits for says so, and only that one.
         let waiting = binding_rows(&bindings, Some(BindAction::Jump));
         let jump = waiting.iter().find(|row| row.action == BindAction::Jump).unwrap();
-        assert_eq!((jump.keys.as_str(), jump.state), ("Press a key\u{2026}", BindingState::Waiting));
+        assert_eq!((jump.keys.as_str(), jump.state), ("请按键\u{2026}", BindingState::Waiting));
         assert_eq!(waiting.iter().filter(|row| row.state == BindingState::Waiting).count(), 1);
 
         // An action with no key says that instead.
@@ -7732,9 +7732,9 @@ pub(crate) mod tests {
         let mut s = sample_stats();
         assert_eq!(shown_rate(&s), (s.fps, None));
         s.generation = Some(Generation { presented_fps: 118.0, real_fps: 60.0, measured: true, share: 1.0, hudless: 1.0 });
-        assert_eq!(shown_rate(&s), (118.0, Some("real 60".to_owned())));
+        assert_eq!(shown_rate(&s), (118.0, Some("真实 60".to_owned())));
         s.generation = Some(Generation { presented_fps: 90.0, real_fps: 60.0, measured: false, share: 0.5, hudless: 0.0 });
-        assert_eq!(shown_rate(&s), (90.0, Some("real 60 · est.".to_owned())));
+        assert_eq!(shown_rate(&s), (90.0, Some("真实 60 · 估计".to_owned())));
         s.generation = Some(Generation { presented_fps: 60.0, real_fps: 60.0, measured: true, share: 0.0, hudless: 0.0 });
         assert_eq!(shown_rate(&s), (s.fps, None));
     }
