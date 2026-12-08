@@ -108,6 +108,7 @@ pub struct Usage {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Key {
     BufferRead(usize, u32, Vec<V>),
+    RayQueryRead(usize, u32, Vec<V>),
     Bin(u8, u8, V, V),
     Cast(u8, Ty, V),
     Cmp(u8, V, V),
@@ -2807,6 +2808,8 @@ impl Module {
                     || short.starts_with("cutStream")
                     || short.starts_with("discard")
                     || short.starts_with("textureStore")
+                    || short.starts_with("rayQuery_")
+                    || short == "allocateRayQuery"
                 {
                     return false;
                 }
@@ -2853,6 +2856,70 @@ impl Module {
             );
         }
         entry
+    }
+
+    /// Whether instruction `i` mutates per-lane `RayQuery` handle state
+    /// (`TraceRayInline`, `Proceed`, `Abort`, `CommitNonOpaqueTriangleHit`,
+    /// `CommitProceduralPrimitiveHit`).
+    fn is_rayquery_mutator(&self, i: u32) -> bool {
+        let Op::Call(f, _) = &self.insts[i as usize].op else {
+            return false;
+        };
+        matches!(
+            self.funcs[*f as usize].name.as_str(),
+            "dx.op.rayQuery_TraceRayInline"
+                | "dx.op.rayQuery_Proceed.i1"
+                | "dx.op.rayQuery_Abort"
+                | "dx.op.rayQuery_CommitNonOpaqueTriangleHit"
+                | "dx.op.rayQuery_CommitProceduralPrimitiveHit"
+        )
+    }
+
+    /// Whether instruction `i` is a side-effect-free `RayQuery` state read
+    /// (`StateScalar`, `StateVector`, `StateMatrix`), returning `(func, args)`.
+    fn rayquery_state_read(&self, i: u32) -> Option<(u32, &[V])> {
+        let Op::Call(f, args) = &self.insts[i as usize].op else {
+            return None;
+        };
+        let name = self.funcs[*f as usize].name.as_str();
+        (name.starts_with("dx.op.rayQuery_StateScalar.")
+            || name.starts_with("dx.op.rayQuery_StateVector.")
+            || name.starts_with("dx.op.rayQuery_StateMatrix."))
+            .then_some((*f, args.as_slice()))
+    }
+
+    /// Per-block `RayQuery` state regions for dominator-tree CSE of
+    /// `rayQuery_State*` reads across blocks with no intervening mutating
+    /// `rayQuery_*` call (`TraceRayInline`, `Proceed`, `Abort`, `Commit*`).
+    /// Returns `None` immediately for non-RT shaders (zero overhead).
+    fn rayquery_regions(&self, tree: &Tree) -> Option<Vec<usize>> {
+        let any_rq = tree
+            .order
+            .iter()
+            .any(|&b| self.blocks[b].body.iter().any(|&i| self.rayquery_state_read(i).is_some()));
+        if !any_rq {
+            return None;
+        }
+        let n = self.blocks.len();
+        let mut entry: Vec<_> = (0..n).collect();
+        let mut exit = vec![None; n];
+        for &b in &tree.order {
+            if let Some((&p, rest)) = tree.preds[b].split_first()
+                && let Some(region) = exit[p]
+                && rest.iter().all(|&p| exit[p] == Some(region))
+            {
+                entry[b] = region;
+            }
+            exit[b] = Some(
+                self.blocks[b]
+                    .body
+                    .iter()
+                    .rev()
+                    .find(|&&i| self.is_rayquery_mutator(i))
+                    .map_or(entry[b], |&i| n + i as usize),
+            );
+        }
+        Some(entry)
     }
 
     /// For a raw-buffer SRV `dx.op.rawBufferLoad.*` (`ResourceProperties` kind
@@ -2963,6 +3030,9 @@ impl Module {
         let effects = self.effects();
         let tree = self.dominator_tree();
         let regions = (passes & DOM_LOADS != 0).then(|| self.srv_memory_regions(&tree, &effects));
+        let rq_regions = (passes & (LOADS | DOM_LOADS) != 0)
+            .then(|| self.rayquery_regions(&tree))
+            .flatten();
         let mut repl: Vec<Option<V>> = vec![None; self.insts.len()];
         let mut changed = false;
         // Joins of one value: until none is left (one gone can leave
@@ -3059,6 +3129,7 @@ impl Module {
                 None => v,
             };
             let mut region = regions.as_ref().map_or(0, |r| r[b]);
+            let mut rq_region = rq_regions.as_ref().map_or(0, |r| r[b]);
             read.clear();
             // Two joins of the same values from the same blocks are one.
             if passes & REUSE != 0 && self.blocks[b].phis.len() > 1 {
@@ -3123,8 +3194,16 @@ impl Module {
                 let class = self.class(&effects, i);
                 let across = if passes & REUSE != 0 && class == Effect::Pure {
                     self.key(i)
-                } else if regions.is_some() && class == Effect::Reads {
-                    self.raw_srv_key(i, region)
+                } else if class == Effect::Reads {
+                    if rq_regions.is_some()
+                        && let Some((f, args)) = self.rayquery_state_read(i)
+                    {
+                        Some(Key::RayQueryRead(rq_region, f, args.to_vec()))
+                    } else if regions.is_some() {
+                        self.raw_srv_key(i, region)
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 };
@@ -3153,6 +3232,9 @@ impl Module {
                 if class == Effect::Writes {
                     if self.is_global_buffer_write(&effects, i) {
                         region = self.blocks.len() + i as usize;
+                    }
+                    if rq_regions.is_some() && self.is_rayquery_mutator(i) {
+                        rq_region = self.blocks.len() + i as usize;
                     }
                     read.clear();
                 }
@@ -3553,10 +3635,20 @@ impl Module {
     /// True if `idx` can execute in the loop preheader without altering faults or
     /// wave/quad semantics (`in_header`: block unconditionally executes whenever
     /// the loop header runs).
-    fn is_hoistable_pure(&self, effects: &[Effect], idx: u32, in_header: bool) -> bool {
+    fn is_hoistable_pure(
+        &self,
+        effects: &[Effect],
+        global_uni: &[bool],
+        idx: u32,
+        in_header: bool,
+    ) -> bool {
         if self.class(effects, idx) != Effect::Pure {
             return false;
         }
+        let is_u = |v: V| match v {
+            V::Const(_) | V::Global(_) | V::Func(_) => true,
+            V::Inst(u) => global_uni[u as usize],
+        };
         match &self.insts[idx as usize].op {
             Op::Bin(op, ..) => in_header || !matches!(op, Bin::SDiv | Bin::UDiv | Bin::URem),
             Op::Call(f, args) => {
@@ -3572,7 +3664,21 @@ impl Module {
                     if non_uniform {
                         return false;
                     }
-                    return in_header || args.get(1).is_some_and(|&v| self.is_clamped_heap_index(v));
+                    // A uniform heap handle may only hoist out of a loop when its index is
+                    // provably globally wave-uniform; otherwise hoisting out of a waterfall
+                    // or divergent branch runs it with divergent lanes active.
+                    let idx_uniform = args.get(1).is_some_and(|&v| is_u(v));
+                    return idx_uniform
+                        && (in_header
+                            || args.get(1).is_some_and(|&v| self.is_clamped_heap_index(v)));
+                }
+                if name == "dx.op.createHandleFromBinding" {
+                    let non_uniform = args
+                        .get(3)
+                        .is_some_and(|&v| self.int_k(v) == Some((1, 1)));
+                    if non_uniform || !args.get(2).is_none_or(|&v| is_u(v)) {
+                        return false;
+                    }
                 }
                 if self.pure_reads.contains(&idx) || self.is_host_table_read(idx) {
                     return in_header;
@@ -3619,6 +3725,7 @@ impl Module {
         }
         let tree = self.dominator_tree();
         let effects = self.effects();
+        let global_uni = self.wave_uniform_set();
         let mut headers: HashMap<usize, Vec<usize>> = HashMap::new();
         for &h in &tree.order {
             for &p in &tree.preds[h] {
@@ -3698,7 +3805,7 @@ impl Module {
                     let body = std::mem::take(&mut self.blocks[b].body);
                     let mut keep = Vec::with_capacity(body.len());
                     for id in body {
-                        let hoistable = self.is_hoistable_pure(&effects, id, in_header)
+                        let hoistable = self.is_hoistable_pure(&effects, &global_uni, id, in_header)
                             || (loop_no_buf_write && self.is_hoistable_const_raw_srv_load(id));
                         if hoistable
                             && self.operands_outside_loop(
@@ -3858,17 +3965,33 @@ impl Module {
     /// operands already dominate that block, then lets `merge()` deduplicate them.
     fn hoist_heap_handles(&mut self) -> bool {
         let effects = self.effects();
+        let global_uni = self.wave_uniform_set();
+        let is_u = |v: V| match v {
+            V::Const(_) | V::Global(_) | V::Func(_) => true,
+            V::Inst(u) => global_uni[u as usize],
+        };
+        let is_safe_uniform_heap_handle = |args: &[V]| -> bool {
+            args.get(3).is_some_and(|&nu| self.int_k(nu) == Some((1, 0)))
+                && args
+                    .get(1)
+                    .is_some_and(|&idx| is_u(idx) && self.is_clamped_heap_index(idx))
+        };
         let is_pure_handle_op = |id: u32| -> bool {
             if self.class(&effects, id) != Effect::Pure {
                 return false;
             }
             match &self.insts[id as usize].op {
-                Op::Bin(..) | Op::Cmp(..) | Op::Select(..) | Op::Cast(..) => true,
+                Op::Bin(op, ..) => !matches!(op, Bin::SDiv | Bin::UDiv | Bin::URem),
+                Op::Cmp(..) | Op::Select(..) | Op::Cast(..) => true,
                 Op::Call(f, args) => {
                     let f = &self.funcs[*f as usize];
+                    let short = f.name.strip_prefix("dx.op.").unwrap_or(&f.name);
+                    if short.starts_with("deriv") {
+                        return false;
+                    }
                     f.attr == Some(Attr::ReadNone)
                         && (f.name != "dx.op.createHandleFromHeap"
-                            || args.get(3).is_some_and(|&nu| self.int_k(nu) == Some((1, 0))))
+                            || is_safe_uniform_heap_handle(args))
                 }
                 _ => false,
             }
@@ -3880,7 +4003,7 @@ impl Module {
             for &id in &blk.body {
                 if let Op::Call(f, args) = &self.insts[id as usize].op
                     && self.funcs[*f as usize].name == "dx.op.createHandleFromHeap"
-                    && args.get(3).is_some_and(|&nu| self.int_k(nu) == Some((1, 0)))
+                    && is_safe_uniform_heap_handle(args)
                     && !needed[id as usize]
                 {
                     needed[id as usize] = true;
@@ -4064,12 +4187,7 @@ impl Module {
             match &self.insts[id as usize].op {
                 Op::Bin(_, a, b) | Op::Cmp(_, a, b) => is_u(*a) && is_u(*b),
                 Op::Cast(_, v) | Op::Extract(v, _) => is_u(*v),
-                Op::Select(c, t, f) => {
-                    (is_u(*t) && is_u(*f))
-                        && (is_u(*c)
-                            || self.wave_rlf_arg(*t) == Some(*f)
-                            || self.wave_rlf_arg(*f) == Some(*t))
-                }
+                Op::Select(c, t, f) => is_u(*c) && is_u(*t) && is_u(*f),
                 Op::Phi(incoming) => {
                     let Some(ref tree) = tree else {
                         return false;
@@ -4162,27 +4280,18 @@ impl Module {
                 Op::Call(f, args) => {
                     let name = self.funcs[*f as usize].name.as_str();
                     let short = name.strip_prefix("dx.op.").unwrap_or(name);
-                    if short.starts_with("groupId.")
-                        || short.starts_with("waveReadLaneFirst.")
-                        || short.starts_with("waveActiveAllEqual.")
-                        || short.starts_with("waveActiveOp.")
-                        || short.starts_with("waveActiveBit.")
-                        || short == "waveAnyTrue"
-                        || short == "waveAllTrue"
-                        || short == "waveActiveBallot"
-                        || short == "createHandleFromBinding"
-                    {
+                    if short.starts_with("groupId.") {
                         true
+                    } else if short == "createHandleFromBinding" {
+                        args.get(3).is_none_or(|&nu| self.int_k(nu) == Some((1, 0)))
+                            && args.get(2).is_none_or(|&idx| is_u(idx))
                     } else if short.starts_with("cbufferLoadLegacy.") {
                         args.get(1).is_some_and(|&h| is_u(h))
                             && args.get(2).is_some_and(|&row| is_u(row))
                     } else if short == "createHandleFromHeap" {
-                        args.get(3).is_some_and(|&nu| self.int_k(nu) == Some((1, 0)))
-                            || args.get(1).is_some_and(|&idx| is_u(idx))
+                        args.get(1).is_some_and(|&idx| is_u(idx))
                     } else if short == "annotateHandle" {
                         args.get(1).is_some_and(|&h| is_u(h))
-                    } else if short.starts_with("waveReadLaneAt.") {
-                        args.get(2).is_some_and(|&lane| is_u(lane))
                     } else if short.starts_with("rawBufferLoad.") {
                         self.raw_srv_load(id).is_some()
                             && args.get(1).is_some_and(|&h| is_u(h))
@@ -4237,35 +4346,123 @@ impl Module {
         uni
     }
 
-    /// Eliminates `dx.op.waveReadLaneFirst.*(v)` when `v` is provably wave-uniform,
-    /// and clears `nonUniformIndex` on `dx.op.createHandleFromHeap` when its index
-    /// is provably wave-uniform.
+    /// Eliminates `dx.op.waveReadLaneFirst.*(v)` when `v` is provably wave-uniform
+    /// at that point, and clears `nonUniformIndex` on `dx.op.createHandleFromHeap`
+    /// when its index is provably wave-uniform at that point.
+    ///
+    /// Wave intrinsics (`waveReadLaneFirst`, `waveActive*`, etc.) are only tracked
+    /// as locally uniform within the exact same basic block (and reset on `discard`)
+    /// so values produced inside a divergent loop cannot leak as "uniform" past the
+    /// loop exit where lanes reconverge from different iterations.
     fn fold_uniform_wave_reads(&mut self) -> bool {
-        let uni = self.wave_uniform_set();
+        let global_uni = self.wave_uniform_set();
+        let reached = self.reached();
         let mut repl: Vec<Option<V>> = vec![None; self.insts.len()];
         let mut clear_nu: Vec<usize> = Vec::new();
         let mut any_repl = false;
-        let is_u = |v: V| match v {
-            V::Const(_) | V::Global(_) | V::Func(_) => true,
-            V::Inst(u) => uni[u as usize],
-        };
-        for (id, inst) in self.insts.iter().enumerate() {
-            if let Op::Call(f, args) = &inst.op {
-                let name = self.funcs[*f as usize].name.as_str();
-                if name.starts_with("dx.op.waveReadLaneFirst.")
-                    && args.first().is_some_and(|&op| self.int_k(op) == Some((32, 118)))
-                    && let Some(&arg) = args.get(1)
-                    && is_u(arg)
-                {
-                    repl[id] = Some(arg);
-                    any_repl = true;
-                } else if name == "dx.op.createHandleFromHeap"
-                    && let Some(&idx) = args.get(1)
-                    && let Some(&nu) = args.get(3)
-                    && self.int_k(nu) == Some((1, 1))
-                    && is_u(idx)
-                {
-                    clear_nu.push(id);
+        let mut local_uni: HashSet<u32> = HashSet::new();
+
+        for (b, blk) in self.blocks.iter().enumerate() {
+            if !reached[b] {
+                continue;
+            }
+            local_uni.clear();
+            for &id in &blk.body {
+                let is_u = |v: V, local: &HashSet<u32>| match v {
+                    V::Const(_) | V::Global(_) | V::Func(_) => true,
+                    V::Inst(u) => global_uni[u as usize] || local.contains(&u),
+                };
+                match &self.insts[id as usize].op {
+                    Op::Bin(_, a, b) | Op::Cmp(_, a, b) => {
+                        if is_u(*a, &local_uni) && is_u(*b, &local_uni) {
+                            local_uni.insert(id);
+                        }
+                    }
+                    Op::Cast(_, v) | Op::Extract(v, _) => {
+                        if is_u(*v, &local_uni) {
+                            local_uni.insert(id);
+                        }
+                    }
+                    Op::Select(c, t, f) => {
+                        if is_u(*c, &local_uni) && is_u(*t, &local_uni) && is_u(*f, &local_uni) {
+                            local_uni.insert(id);
+                        }
+                    }
+                    Op::Call(f, args) => {
+                        let name = self.funcs[*f as usize].name.as_str();
+                        let short = name.strip_prefix("dx.op.").unwrap_or(name);
+                        if short == "discard" {
+                            local_uni.clear();
+                        } else if name.starts_with("dx.op.waveReadLaneFirst.")
+                            && args.first().is_some_and(|&op| self.int_k(op) == Some((32, 118)))
+                        {
+                            if let Some(&arg) = args.get(1)
+                                && is_u(arg, &local_uni)
+                            {
+                                repl[id as usize] = Some(arg);
+                                any_repl = true;
+                            }
+                            local_uni.insert(id);
+                        } else if name == "dx.op.createHandleFromHeap" {
+                            if let Some(&idx) = args.get(1)
+                                && is_u(idx, &local_uni)
+                            {
+                                if args
+                                    .get(3)
+                                    .is_some_and(|&nu| self.int_k(nu) == Some((1, 1)))
+                                {
+                                    clear_nu.push(id as usize);
+                                }
+                                local_uni.insert(id);
+                            }
+                        } else if short.starts_with("waveActiveAllEqual.")
+                            || short.starts_with("waveActiveOp.")
+                            || short.starts_with("waveActiveBit.")
+                            || short == "waveAnyTrue"
+                            || short == "waveAllTrue"
+                            || short == "waveActiveBallot"
+                        {
+                            local_uni.insert(id);
+                        } else if short.starts_with("waveReadLaneAt.") {
+                            if args.get(2).is_some_and(|&lane| is_u(lane, &local_uni)) {
+                                local_uni.insert(id);
+                            }
+                        } else if short == "annotateHandle" {
+                            if args.get(1).is_some_and(|&h| is_u(h, &local_uni)) {
+                                local_uni.insert(id);
+                            }
+                        } else if short.starts_with("cbufferLoadLegacy.") {
+                            if args.get(1).is_some_and(|&h| is_u(h, &local_uni))
+                                && args.get(2).is_some_and(|&row| is_u(row, &local_uni))
+                            {
+                                local_uni.insert(id);
+                            }
+                        } else if short.starts_with("rawBufferLoad.") {
+                            if self.raw_srv_load(id).is_some()
+                                && args.get(1).is_some_and(|&h| is_u(h, &local_uni))
+                                && args.get(2).is_some_and(|&idx| is_u(idx, &local_uni))
+                                && args.get(3).is_none_or(|&off| {
+                                    matches!(
+                                        off,
+                                        V::Const(c) if matches!(self.consts[c as usize].1, Const::Undef)
+                                    ) || is_u(off, &local_uni)
+                                })
+                            {
+                                local_uni.insert(id);
+                            }
+                        } else if short.starts_with("unary.")
+                            || short.starts_with("unaryBits.")
+                            || short.starts_with("binary.")
+                            || short.starts_with("tertiary.")
+                            || short.starts_with("isSpecialFloat.")
+                            || short.starts_with("dot")
+                        {
+                            if args.iter().skip(1).all(|&a| is_u(a, &local_uni)) {
+                                local_uni.insert(id);
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -4709,6 +4906,7 @@ impl Module {
                 }
             }
 
+            let global_uni = self.wave_uniform_set();
             let mut hoist_mark = vec![false; self.insts.len()];
             let mut stack = roots;
             let mut payload_ok = true;
@@ -4717,9 +4915,20 @@ impl Module {
                 if !in_hdr[id as usize] || hoist_mark[id as usize] {
                     continue;
                 }
+                let divergent_uniform_handle = matches!(
+                    &self.insts[id as usize].op,
+                    Op::Call(f, args)
+                        if self.funcs[*f as usize].name == "dx.op.createHandleFromHeap"
+                            && args.get(3).is_some_and(|&nu| self.int_k(nu) == Some((1, 0)))
+                            && !args.get(1).is_some_and(|&idx| match idx {
+                                V::Const(_) | V::Global(_) | V::Func(_) => true,
+                                V::Inst(u) => global_uni[u as usize],
+                            })
+                );
                 if matches!(self.insts[id as usize].op, Op::Phi(..))
                     || is_upd[id as usize]
                     || matches!(self.class(&effects, id), Effect::Lanes | Effect::Writes)
+                    || divergent_uniform_handle
                 {
                     payload_ok = false;
                     break;

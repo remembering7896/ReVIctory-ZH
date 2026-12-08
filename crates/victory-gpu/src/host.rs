@@ -758,6 +758,7 @@ fn sweep() {
     // it did beside the recording threads. One at a time.
     static SWEEPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let go = || {
+        crate::descriptor::unpin_forgotten_title_slots();
         crate::descriptor::unpin_free_dynamic_slots();
         crate::shadow::let_go_idle();
         crate::texture::let_go_idle();
@@ -8957,6 +8958,7 @@ impl HostList {
         *self.coming.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.picks.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.deferred().clear_for_reuse();
+        self.list.reset_indirect_state();
         self.use_id.store(next_epoch(), Ordering::Relaxed);
         self.states.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.twins.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -10199,6 +10201,12 @@ impl HostList {
     fn batches_common(&self) {
         let mut args = self.batch_args.lock().unwrap_or_else(|e| e.into_inner());
         let total = std::mem::take(&mut args.1);
+        // Under enhanced barriers, `batch::record_rec` synchronizes scratch
+        // buffers solely via `D3D12_BUFFER_BARRIER` (leaving them in `COMMON`),
+        // so no closing legacy state transitions are needed.
+        if crate::list::enhanced() && self.list.has_enhanced() {
+            return;
+        }
         let used = batch_buffers_used(total, BATCHES);
         let barriers: Vec<D3D12_RESOURCE_BARRIER> = args.0[..used]
             .iter()
@@ -10224,6 +10232,12 @@ impl HostList {
                 return;
             }
             deferred.indirect_readable = 0;
+        }
+        // Under enhanced barriers, `indirect::clamp` synchronizes `scratch`
+        // solely via `D3D12_BUFFER_BARRIER` (leaving it in `COMMON`), so no
+        // closing legacy state transition is needed.
+        if crate::list::enhanced() && self.list.has_enhanced() {
+            return;
         }
         let barrier = transition(
             scratch,

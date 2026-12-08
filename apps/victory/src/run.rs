@@ -494,6 +494,19 @@ pub fn run(
         if applied.tables_active || applied.ring_replaced > 0 || applied.mem_active {
             victory_hle::recomp_mem::register_periodic_log(victory_recomp::log_periodic);
         }
+        victory_gpu::hwrt::set_title_image(image.base(), size);
+        if victory_gpu::hwrt::requested() {
+            // Deterministic O(1) BLAS eviction from `RtBvhHeapFree` (`+0x0bfafb0`)
+            // whenever hardware RT is active or armed (`VICTORY_HW_RT=1|standby`).
+            // SAFETY: image stays mapped and no title thread has started yet.
+            unsafe {
+                victory_recomp::rt_bvh::install(
+                    image.base(),
+                    size,
+                    victory_gpu::hwrt::on_blas_freed as *const () as usize,
+                );
+            }
+        }
         applied
     } else {
         victory_recomp::Applied::default()
@@ -628,6 +641,8 @@ pub fn run(
     // (VICTORY_TITLE_SETTINGS_EDIT, on unless 0): its settings update
     // calls ours first, on its thread.
     #[cfg(windows)]
+    victory_hle::modules::audio::start_mute_if_requested();
+    #[cfg(windows)]
     if execute {
         let size = image.info().size_of_image as usize;
         let hook: extern "system" fn(*mut u8) = victory_hle::title_settings_update_hook;
@@ -699,6 +714,8 @@ pub fn run(
     if execute {
         let size = image.info().size_of_image as usize;
         // SAFETY: the image stays mapped and nothing of it has run yet.
+        // Launch-build CWeather progression bugfixes (VICTORY_WEATHER_FIX, on by default).
+        unsafe { victory_loader::weather_fix::apply_asked(image.base(), size) };
         unsafe { victory_loader::glass_ssr::apply_asked(image.base(), size) };
         // Opt-in PC ray-tracing GI preset tuning (VICTORY_RT_PRESET=balanced|performance).
         unsafe { victory_loader::rt_preset::apply_asked(image.base(), size) };

@@ -43,7 +43,7 @@ use super::choices::{
 use super::overrides::{self, OverrideSpec};
 use super::pagefile::{self, PagefileHealth, PagefileInfo};
 use super::profile_dialog;
-use super::shader_pack::{self, InstallStats as ShaderPackStats};
+use super::shader_pack::{self, InstallStats as ShaderPackStats, ReleaseInfo as ShaderPackRelease};
 use super::{
     BUSY, CANCELLED, CANCELLED_CODE, CacheHealth, Job, Progress, TITLE, cancel, detected_gpus, fmt_num, home, keep,
     kept, load_save_profiles, probe_cache, selected_gpu, start, wide,
@@ -65,11 +65,15 @@ static CACHE_CLEAR_RESULT: Mutex<Option<CacheClearReport>> = Mutex::new(None);
 const UPDATE_DONE: u32 = WM_APP + 5;
 static UPDATE_CHECKING: AtomicBool = AtomicBool::new(false);
 static UPDATE_RESULT: Mutex<Option<Result<(String, String), String>>> = Mutex::new(None);
-/// Startup check for first-launch optimized shader pack offer.
+/// Startup check for first-launch optimized shader pack offer / update check.
 const SHADER_PACK_CHECK: u32 = WM_APP + 6;
 /// Background optimized shader pack download & extraction finished.
 const SHADER_PACK_DONE: u32 = WM_APP + 7;
 static SHADER_PACK_RESULT: Mutex<Option<Result<ShaderPackStats, String>>> = Mutex::new(None);
+/// Background GitHub release check found a newer optimized shader pack.
+const SHADER_PACK_UPDATE: u32 = WM_APP + 8;
+static SHADER_PACK_CHECKING: AtomicBool = AtomicBool::new(false);
+static SHADER_PACK_UPDATE_RESULT: Mutex<Option<ShaderPackRelease>> = Mutex::new(None);
 
 const RELEASES_PREFIX: &str = "https://github.com/ReTerryDavis/ReVIctory/releases/";
 const RELEASES_FALLBACK: &str = "https://github.com/ReTerryDavis/ReVIctory/releases/latest";
@@ -256,6 +260,7 @@ enum What {
     FramegenVersion,
     RayTracing,
     PcQuality,
+    PerformanceMode,
     // Settings -> Gameplay & Startup
     Browse,
     SkipIntro,
@@ -328,7 +333,7 @@ const fn disp_row(what: What, kind: Kind, label: &'static str, y: i32, help: &'s
 }
 
 const fn upsc_row(what: What, kind: Kind, label: &'static str, y: i32, help: &'static str) -> Widget {
-    Widget { what, scope: Scope::Settings(SettingsSub::Upscaling), kind, label, help, at: [260, y, 856, 52] }
+    Widget { what, scope: Scope::Settings(SettingsSub::Upscaling), kind, label, help, at: [260, y, 856, 48] }
 }
 
 const fn game_row(what: What, kind: Kind, label: &'static str, y: i32, help: &'static str) -> Widget {
@@ -347,7 +352,7 @@ const fn button(what: What, scope: Scope, label: &'static str, at: [i32; 4], hel
     Widget { what, scope, kind: Kind::Button, label, help, at }
 }
 
-const WIDGETS: [Widget; 62] = [
+const WIDGETS: [Widget; 63] = [
     // --- Global top bar (46px high, sharp hairline-separated cells) ---
     Widget { what: What::TabPlay, scope: Scope::Global, kind: Kind::Tab, label: "开始游戏", help: "启动主页：快速切换配置档、查看画面摘要和启动控制。", at: [192, 0, 114, 46] },
     Widget { what: What::TabSettings, scope: Scope::Global, kind: Kind::Tab, label: "设置", help: "显示、升采样、游戏与启动、引擎缓存和自定义启动覆盖项。", at: [306, 0, 124, 46] },
@@ -367,7 +372,7 @@ const WIDGETS: [Widget; 62] = [
     button(What::DockPlay, Scope::Dock, "开始游戏", [896, 587, 228, 46], "预热完成后启动游戏；显示“先预热”时，点击会先翻译着色器并预热全部已知管线。"),
     // --- Settings left navigation rail (5 clean single-column categories, no numbers) ---
     Widget { what: What::SubDisplay, scope: Scope::Tab(Tab::Settings), kind: Kind::SubTab, label: "显示与输出", help: "输出分辨率、Hor+ 超宽屏补丁、帧率上限、全屏与控制台目标。", at: [0, 86, 226, 40] },
-    Widget { what: What::SubUpscaling, scope: Scope::Tab(Tab::Settings), kind: Kind::SubTab, label: "升采样与画质", help: "NVIDIA DLSS / AMD FSR 档位、升采样引擎、帧生成、光线追踪与 PC 高画质预设。", at: [0, 126, 226, 40] },
+    Widget { what: What::SubUpscaling, scope: Scope::Tab(Tab::Settings), kind: Kind::SubTab, label: "升采样与画质", help: "NVIDIA DLSS / AMD FSR 档位、升采样引擎、帧生成、光线追踪、PC 高画质与性能模式。", at: [0, 126, 226, 40] },
     Widget { what: What::SubGame, scope: Scope::Tab(Tab::Settings), kind: Kind::SubTab, label: "游戏与启动", help: "游戏可执行文件、跳过片头、按钮提示、手机网页应用、自动预热、日志与更新。", at: [0, 166, 226, 40] },
     Widget { what: What::SubEngine, scope: Scope::Tab(Tab::Settings), kind: Kind::SubTab, label: "引擎与缓存", help: "渲染器预设、工作线程、就地内存、页面文件健康与着色器/管线缓存。", at: [0, 206, 226, 40] },
     Widget { what: What::SubOverrides, scope: Scope::Tab(Tab::Settings), kind: Kind::SubTab, label: "启动覆盖项", help: "搜索、添加、编辑和删除自定义 VICTORY_* 环境变量覆盖项。", at: [0, 246, 226, 40] },
@@ -378,12 +383,13 @@ const WIDGETS: [Widget; 62] = [
     disp_row(What::Borderless, Kind::Switch, "无边框全屏", 280, "铺满显示器，不显示窗口边框。"),
     disp_row(What::Console, Kind::Dropdown, "主机型号", 338, "游戏认为自己运行在哪台主机上（决定内部渲染分辨率和内存配置）。"),
     // --- Settings -> Upscaling & Quality (Single-column AAA rows) ---
-    upsc_row(What::Fsr, Kind::Dropdown, "升采样档位", 104, "用 PC 升采样替代游戏自带的升采样（NVIDIA DLSS 或 AMD FSR）。档位越低，GPU 负载越小。"),
-    upsc_row(What::FsrVersion, Kind::Dropdown, "升采样引擎", 158, "NVIDIA DLSS（RTX 显卡经 Streamline）、支持时的 AMD FSR 4，或 AMD FSR 3.1。也可在游戏内（F1）切换。"),
-    upsc_row(What::Framegen, Kind::Switch, "帧生成", 212, "在真实帧之间生成插值帧（NVIDIA DLSS FG + Reflex，或 AMD FSR FG）。需要先启用 PC 升采样。"),
-    upsc_row(What::FramegenVersion, Kind::Dropdown, "生成方式", 266, "NVIDIA DLSS 帧生成（RTX 40+ 为 2x，RTX 50+ 配 Reflex 可 3x–6x 多帧），或 AMD FSR 4 / FSR 3.1。"),
-    upsc_row(What::RayTracing, Kind::Switch, "光线追踪光照", 320, "游戏自带的追踪式间接光：室内光照更好，约慢三分之一。"),
-    upsc_row(What::PcQuality, Kind::Switch, "PC 高画质预设", 374, "应用调校过的 PC 高画质等级（阴影、体积雾、水、贴花），小物体剔除 1.35，LOD 缩放 0.85，以提高原生帧率。"),
+    upsc_row(What::Fsr, Kind::Dropdown, "升采样档位", 102, "用 PC 升采样替代游戏自带的升采样（NVIDIA DLSS 或 AMD FSR）。档位越低，GPU 负载越小。"),
+    upsc_row(What::FsrVersion, Kind::Dropdown, "升采样引擎", 152, "NVIDIA DLSS（RTX 显卡经 Streamline）、支持时的 AMD FSR 4，或 AMD FSR 3.1。FSR 版本也可在游戏内（F1）切换。"),
+    upsc_row(What::Framegen, Kind::Switch, "帧生成", 202, "在真实帧之间生成插值帧（NVIDIA DLSS FG + Reflex，或 AMD FSR FG）。需要先启用 PC 升采样。"),
+    upsc_row(What::FramegenVersion, Kind::Dropdown, "生成方式", 252, "NVIDIA DLSS 帧生成（RTX 40+ 为 2x，RTX 50+ 配 Reflex 可 3x–6x 多帧），或 AMD FSR 4 / FSR 3.1。"),
+    upsc_row(What::RayTracing, Kind::Switch, "光线追踪光照", 302, "游戏自带的追踪式间接光：室内光照更好，约慢三分之一。"),
+    upsc_row(What::PcQuality, Kind::Switch, "PC 高画质预设", 352, "应用调校过的 PC 高画质等级（阴影、体积雾、水、贴花），小物体剔除 1.35，LOD 缩放 0.85，以提高原生帧率。"),
+    upsc_row(What::PerformanceMode, Kind::Switch, "性能模式", 402, "调整过的画质设置，在几乎不损失画质的前提下提高帧率（启动时自动套用低画质预设；单项设置仍可在 F1 菜单中调整）。"),
     // --- Settings -> Gameplay & Startup (Unified single-column rows) ---
     button(What::Browse, Scope::Settings(SettingsSub::Game), "浏览", [998, 130, 118, 32], "定位 game_scarlett_master.exe。把 victory.exe 放在游戏文件夹内时会自动检测。"),
     game_row(What::Kbm, Kind::Switch, "键盘与鼠标控制", 174, "启用完整 PC 键鼠支持：GTA V PC 键位（F2 或 ` 锁定鼠标视角）、无加速 Raw Input、1:1 鼠标镜头、W/S 键盘驾驶，以及载具自由镜头（自动保持）。"),
@@ -561,6 +567,10 @@ impl OverrideModal {
 struct ShaderPackModal {
     /// Number of valid `.dxil` files already installed (0 = first-time install).
     installed_count: usize,
+    /// Display tag of the currently installed shader pack (e.g. `"v1"`), if installed.
+    installed_tag: Option<String>,
+    /// Newer release found on GitHub Releases when prompting an automatic update.
+    available_update: Option<ShaderPackRelease>,
     /// `true` when triggered automatically on first launch (persists
     /// `shader_pack_prompted = true` on dismiss or confirm).
     first_launch: bool,
@@ -911,6 +921,7 @@ fn switch_of(what: What, c: &mut Choices) -> Option<&mut bool> {
         What::Borderless => &mut c.borderless,
         What::RayTracing => &mut c.ray_tracing,
         What::PcQuality => &mut c.pc_quality,
+        What::PerformanceMode => &mut c.performance_mode,
         What::Fast => &mut c.fast,
         What::Stream => &mut c.stream,
         What::Soft => &mut c.soft,
@@ -1680,6 +1691,7 @@ fn short_row_desc(what: What) -> Option<&'static str> {
         What::FramegenVersion => "选择 DLSS 帧生成（2x–6x + Reflex）或 AMD FSR 帧生成。",
         What::RayTracing => "启用游戏的光线追踪间接光照（GPU 负载约增加 30%）。",
         What::PcQuality => "调校过的 PC 高画质档位、小物体剔除 1.35、LOD 缩放 0.85。",
+        What::PerformanceMode => "调整过的画质设置，几乎不损失画质地提高帧率。",
         What::SkipIntro => "仅跳过 4K 启动开场影片，游戏内过场不受影响。",
         What::Kbm => "完整 PC 键鼠：1:1 原始鼠标镜头、W/S 驾驶与载具自由镜头（F2/` 锁定鼠标）。",
         What::Prompts => "游戏内 HUD 按键图标（自动在游戏中动态切换、Xbox、PlayStation 或键盘）。",
@@ -2145,26 +2157,50 @@ fn draw_shader_pack_modal(c: &Canvas, modal: &ShaderPackModal) {
     // Body copy
     let pad_x = SP_MODAL_X + 22;
     let text_w = SP_MODAL_W - 44;
-    let headline = if modal.installed_count == 0 {
-        "下载优化着色器包以提升性能？".to_owned()
+    let (headline, detail, footnote) = if let Some(rel) = &modal.available_update {
+        let size_note = if rel.size_bytes > 0 {
+            format!("，约 {:.0} MB", rel.size_bytes as f64 / (1024.0 * 1024.0))
+        } else {
+            String::new()
+        };
+        let cur_note = match &modal.installed_tag {
+            Some(cur) => format!("已安装：{cur}，{} 个着色器", fmt_num(modal.installed_count)),
+            None => format!("已安装 {} 个着色器", fmt_num(modal.installed_count)),
+        };
+        (
+            format!("发现着色器包更新（{}）", rel.display_tag()),
+            format!(
+                "GitHub 上有更新的优化 DXIL 着色器包（{}{size_note}；{cur_note}）。现在更新着色器包吗？",
+                rel.display_tag(),
+            ),
+            "之后也可随时在 设置 \u{2192} 引擎与缓存 中更新。".to_owned(),
+        )
+    } else if modal.installed_count == 0 {
+        (
+            "下载优化着色器包以提升性能？".to_owned(),
+            "从 GitHub 下载预优化的 DXIL 着色器（约 77 MB）到 victory.exe 旁的 shader-replace\\ 目录，以提升游戏中的 GPU 帧率。".to_owned(),
+            if modal.first_launch {
+                "之后可随时在 设置 \u{2192} 引擎与缓存 中下载或更新此包。".to_owned()
+            } else {
+                format!("安装目录：{}", shader_pack::target_dir().display())
+            },
+        )
     } else {
-        format!(
-            "已安装优化着色器包（{} 个着色器）。",
-            fmt_num(modal.installed_count)
+        let ver_note = match &modal.installed_tag {
+            Some(cur) => format!("{cur}，"),
+            None => String::new(),
+        };
+        (
+            format!(
+                "已安装优化着色器包（{ver_note}{} 个着色器）。",
+                fmt_num(modal.installed_count)
+            ),
+            "从 GitHub Releases 下载最新的 shader-replace.zip，以更新或修复已安装的优化着色器？".to_owned(),
+            format!("安装目录：{}", shader_pack::target_dir().display()),
         )
     };
-    let detail = if modal.installed_count == 0 {
-        "从 GitHub 下载预优化的 DXIL 着色器（约 77 MB）到 victory.exe 旁的 shader-replace\\ 目录，以提升游戏中的 GPU 帧率。"
-    } else {
-        "从 GitHub 下载最新的 shader-replace.zip（约 77 MB），以更新或修复已安装的优化着色器？"
-    };
-    let footnote = if modal.first_launch {
-        "之后可随时在 设置 \u{2192} 引擎与缓存 中下载或更新此包。".to_owned()
-    } else {
-        format!("安装目录：{}", shader_pack::target_dir().display())
-    };
     c.text(&headline, [pad_x, SP_MODAL_Y + 58, text_w, 24], 14, 700, INK, LINE);
-    c.text(detail, [pad_x, SP_MODAL_Y + 90, text_w, 60], 12, 400, SUBTEXT, DT_WORDBREAK | DT_NOPREFIX);
+    c.text(&detail, [pad_x, SP_MODAL_Y + 90, text_w, 60], 12, 400, SUBTEXT, DT_WORDBREAK | DT_NOPREFIX);
     c.text(&footnote, [pad_x, SP_MODAL_Y + 156, text_w, 34], 11, 400, DIM, DT_WORDBREAK | DT_NOPREFIX);
 
     c.line_argb(
@@ -2180,7 +2216,11 @@ fn draw_shader_pack_modal(c: &Canvas, modal: &ShaderPackModal) {
     let cancel_bg = if modal.hot_cancel { PANEL_HOVER_ARGB } else { SIDEBAR_BG_ARGB };
     let cancel_border = if modal.hot_cancel { BORDER_HOT_ARGB } else { BORDER_CRISP_ARGB };
     c.slate_panel(SP_CANCEL_RECT, cancel_bg, cancel_border);
-    let cancel_label = if modal.first_launch { "暂不" } else { "取消" };
+    let cancel_label = if modal.first_launch || modal.available_update.is_some() {
+        "暂不"
+    } else {
+        "取消"
+    };
     c.text(cancel_label, SP_CANCEL_RECT, 11, 700, if modal.hot_cancel { INK } else { SUBTEXT }, LINE | DT_CENTER);
 
     // Primary button ("DOWNLOAD & INSTALL" / "UPDATE PACK")
@@ -2395,10 +2435,10 @@ fn draw_settings(c: &Canvas, s: &State) {
         }
         SettingsSub::Upscaling => {
             c.text("升采样与画质", [260, 62, 360, 22], 12, 700, ACCENT, LINE);
-            c.text("NVIDIA DLSS / AMD FSR、帧生成、光线追踪与 PC 高画质", [520, 62, 596, 22], 11, 400, DIM, LINE | DT_RIGHT);
+            c.text("NVIDIA DLSS / AMD FSR、帧生成、光线追踪、性能模式与高画质预设", [520, 62, 596, 22], 11, 400, DIM, LINE | DT_RIGHT);
             c.line_argb(260, 94, 1116, 94, 1.0, HAIRLINE_ARGB);
 
-            let sync_box = [260, 456, 856, 86];
+            let sync_box = [260, 466, 856, 84];
             c.slate_panel(sync_box, PANEL_BG_ARGB, HAIRLINE_ARGB);
             c.fill_rect_argb([sync_box[0], sync_box[1], 2, sync_box[3]], 0xff00_0000 | ACCENT);
             c.text("游戏内 F1 菜单同步", [sync_box[0] + 16, sync_box[1] + 14, 300, 16], 10, 700, ACCENT, LINE);
@@ -3001,14 +3041,21 @@ fn begin_override_edit(window: HWND, row_i: usize) {
     again(window);
 }
 
-fn open_shader_pack_modal(window: HWND, first_launch: bool) {
+fn open_shader_pack_modal(
+    window: HWND,
+    first_launch: bool,
+    available_update: Option<ShaderPackRelease>,
+) {
     commit_override_edit(window);
     let installed_count = shader_pack::installed_count();
+    let installed_tag = shader_pack::installed_version().map(|v| v.display_tag());
     with(|s| {
         s.open_dropdown = None;
         s.override_modal = None;
         s.shader_pack_modal = Some(ShaderPackModal {
             installed_count,
+            installed_tag,
+            available_update,
             first_launch,
             hot_close: false,
             hot_confirm: false,
@@ -3021,13 +3068,24 @@ fn open_shader_pack_modal(window: HWND, first_launch: bool) {
     again(window);
 }
 
-fn close_shader_pack_modal(window: HWND, mark_prompted: bool) {
+fn close_shader_pack_modal(window: HWND, mark_dismissed: bool) {
     let mut should_save = false;
     let closed = with(|s| {
         let was = s.shader_pack_modal.take();
-        if mark_prompted && !s.choices.shader_pack_prompted {
-            s.choices.shader_pack_prompted = true;
-            should_save = true;
+        if let Some(modal) = &was
+            && mark_dismissed
+        {
+            if !s.choices.shader_pack_prompted {
+                s.choices.shader_pack_prompted = true;
+                should_save = true;
+            }
+            if let Some(rel) = &modal.available_update {
+                let id = rel.version_id();
+                if s.choices.shader_pack_dismissed != id {
+                    s.choices.shader_pack_dismissed = id;
+                    should_save = true;
+                }
+            }
         }
         was.is_some()
     })
@@ -3044,20 +3102,68 @@ fn close_shader_pack_modal(window: HWND, mark_prompted: bool) {
 }
 
 fn start_shader_pack_install(window: HWND) {
+    let release = with(|s| {
+        s.shader_pack_modal
+            .as_mut()
+            .and_then(|m| m.available_update.take())
+    })
+    .flatten();
     close_shader_pack_modal(window, true);
     if BUSY.swap(true, Ordering::AcqRel) {
         return;
     }
     CANCELLED.store(false, Ordering::Release);
-    status(window, "正在下载优化着色器包（约 77 MB）…");
+    let label = match &release {
+        Some(r) => format!("正在下载优化着色器包 {}（约 77 MB）…", r.display_tag()),
+        None => "正在下载优化着色器包（约 77 MB）…".to_owned(),
+    };
+    status(window, &label);
     again(window);
     let hwnd = window as usize;
     std::thread::spawn(move || {
-        let res = shader_pack::download_and_install(hwnd as HWND).map_err(|e| format!("{e:#}"));
+        let res = shader_pack::download_and_install(hwnd as HWND, release)
+            .map_err(|e| format!("{e:#}"));
         progress(hwnd as HWND, None);
         *SHADER_PACK_RESULT.lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
         // SAFETY: posts completion back to our launcher window.
         unsafe { PostMessageW(hwnd as HWND, SHADER_PACK_DONE, 0, 0) };
+    });
+}
+
+fn start_shader_pack_update_check(window: HWND) {
+    if SHADER_PACK_CHECKING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let Some(installed) = shader_pack::installed_version() else {
+        SHADER_PACK_CHECKING.store(false, Ordering::Release);
+        return;
+    };
+    let dismissed = with(|s| s.choices.shader_pack_dismissed.clone()).unwrap_or_default();
+    let hwnd = window as usize;
+    std::thread::spawn(move || {
+        let found = match shader_pack::fetch_latest_release() {
+            Result::Ok(latest) => {
+                if shader_pack::is_update_available(&installed, &latest)
+                    && latest.version_id() != dismissed
+                {
+                    Some(latest)
+                } else {
+                    None
+                }
+            }
+            Err(err) => {
+                tracing::debug!(%err, "shader_pack: background update check skipped");
+                None
+            }
+        };
+        SHADER_PACK_CHECKING.store(false, Ordering::Release);
+        if let Some(rel) = found {
+            *SHADER_PACK_UPDATE_RESULT
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(rel);
+            // SAFETY: notifies launcher window that a newer shader pack release is available.
+            unsafe { PostMessageW(hwnd as HWND, SHADER_PACK_UPDATE, 0, 0) };
+        }
     });
 }
 
@@ -3950,7 +4056,7 @@ fn latest_release() -> Result<(String, String), String> {
                 return Result::Err(std::io::Error::last_os_error().to_string());
             }
             if status_code != 200 {
-                return Result::Err(format!("GitHub returned HTTP {status_code}"));
+                return Result::Err(format!("GitHub 返回 HTTP {status_code}"));
             }
             let mut body: Vec<u8> = Vec::new();
             loop {
@@ -3980,7 +4086,7 @@ fn latest_release() -> Result<(String, String), String> {
             let text = String::from_utf8_lossy(&body);
             match (json_string_field(&text, "tag_name"), json_string_field(&text, "html_url")) {
                 (Some(tag), Some(url)) if !tag.is_empty() => Result::Ok((tag, safe_release_url(&url))),
-                _ => Result::Err("the release page's answer had no tag or link".to_owned()),
+                _ => Result::Err("发布页面返回内容缺少版本号或链接".to_owned()),
             }
         })();
         WinHttpCloseHandle(request);
@@ -4096,6 +4202,7 @@ fn act(window: HWND, what: What) {
                     save_profile: cur.save_profile,
                     prompts: cur.prompts,
                     shader_pack_prompted: cur.shader_pack_prompted,
+                    shader_pack_dismissed: cur.shader_pack_dismissed,
                     ..Choices::default_for(vendor)
                 },
             );
@@ -4105,7 +4212,8 @@ fn act(window: HWND, what: What) {
         What::Safe => {
             with(|s| {
                 let c = &mut s.choices;
-                (c.fast, c.stream, c.soft, c.gpu_opt, c.pc_quality, c.inplace) = (false, false, false, false, false, 0);
+                (c.fast, c.stream, c.soft, c.gpu_opt, c.pc_quality, c.performance_mode, c.inplace) =
+                    (false, false, false, false, false, false, 0);
                 s.status = "已应用安全模式预设。".to_owned();
             });
             refresh_cache(window);
@@ -4171,7 +4279,7 @@ fn act(window: HWND, what: What) {
         What::WarmAll => vec![Job::WarmAll],
         What::ShaderPack => {
             if !BUSY.load(Ordering::Acquire) {
-                open_shader_pack_modal(window, false);
+                open_shader_pack_modal(window, false, None);
             }
             return;
         }
@@ -4771,11 +4879,34 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             0
         }
         SHADER_PACK_CHECK => {
-            let should_offer = !BUSY.load(Ordering::Acquire)
-                && with(|s| !s.choices.shader_pack_prompted && s.shader_pack_modal.is_none()).unwrap_or(false)
-                && !shader_pack::is_installed();
-            if should_offer {
-                open_shader_pack_modal(window, true);
+            if !BUSY.load(Ordering::Acquire) {
+                if shader_pack::is_installed() {
+                    start_shader_pack_update_check(window);
+                } else {
+                    let should_offer = with(|s| {
+                        !s.choices.shader_pack_prompted && s.shader_pack_modal.is_none()
+                    })
+                    .unwrap_or(false);
+                    if should_offer {
+                        open_shader_pack_modal(window, true, None);
+                    }
+                }
+            }
+            0
+        }
+        SHADER_PACK_UPDATE => {
+            if let Some(rel) = SHADER_PACK_UPDATE_RESULT
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
+                let can_prompt = !BUSY.load(Ordering::Acquire)
+                    && with(|s| s.shader_pack_modal.is_none() && s.override_modal.is_none())
+                        .unwrap_or(false)
+                    && shader_pack::is_installed();
+                if can_prompt {
+                    open_shader_pack_modal(window, false, Some(rel));
+                }
             }
             0
         }
@@ -4784,10 +4915,27 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             if let Some(result) = SHADER_PACK_RESULT.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 match result {
                     Result::Ok(stats) => {
+                        let cleared = with(|s| {
+                            if !s.choices.shader_pack_dismissed.is_empty() {
+                                s.choices.shader_pack_dismissed.clear();
+                                true
+                            } else {
+                                false
+                            }
+                        })
+                        .unwrap_or(false);
+                        if cleared {
+                            let _ = keep(&chosen(window));
+                        }
+                        let ver = if stats.tag.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" {}", stats.tag)
+                        };
                         status(
                             window,
                             &format!(
-                                "已安装优化着色器包（{} 个着色器，{:.1} MB）。点击“先预热”开始编译。",
+                                "已安装优化着色器包{ver}（{} 个着色器，{:.1} MB）。点击“先预热”开始编译。",
                                 fmt_num(stats.written),
                                 stats.bytes as f64 / (1024.0 * 1024.0),
                             ),
@@ -5690,6 +5838,8 @@ mod tests {
                     override_modal: None,
                     shader_pack_modal: Some(ShaderPackModal {
                         installed_count: 0,
+                        installed_tag: None,
+                        available_update: None,
                         first_launch: true,
                         hot_close: false,
                         hot_confirm: true,

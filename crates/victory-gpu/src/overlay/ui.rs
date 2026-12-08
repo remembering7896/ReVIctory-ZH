@@ -2871,6 +2871,8 @@ fn display_tab(ui: &mut egui::Ui, stats: &Stats, state: &mut MenuState, inspecto
         state.fsr_next = Some(picked);
     }
 
+    ray_tracing_section(ui, state, inspector);
+
     section_label(ui, "后处理");
     for e in crate::live::entries().iter().filter(|e| e.group == "后处理") {
         entry_row(ui, state, e, Some(("下一帧实时生效", DIM)), inspector);
@@ -3054,7 +3056,7 @@ fn stage_quality_preset(state: &mut MenuState, knobs: &[TitleKnob], tier: u32) {
     }
 }
 
-fn graphics_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut InspectorInfo) {
+fn ray_tracing_section(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut InspectorInfo) {
     section_label(ui, "光线追踪");
     if crate::hwrt::ready() {
         let on = crate::hwrt::live_enabled();
@@ -3106,6 +3108,10 @@ fn graphics_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut Inspec
         }
     }
     ui.add_space(4.0);
+}
+
+fn graphics_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut InspectorInfo) {
+    ray_tracing_section(ui, state, inspector);
 
     let settings = super::feed::title_settings();
     let Some(settings) = settings.as_ref() else {
@@ -3252,6 +3258,111 @@ fn graphics_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut Inspec
 // ============================================================================
 
 fn overlay_tab(ui: &mut egui::Ui, state: &mut MenuState, inspector: &mut InspectorInfo) {
+    section_label(ui, "控制器修改菜单");
+
+    let mut mod_on = super::modmenu::is_enabled();
+    let cur_bind_mask = super::modmenu::bind_mask();
+    let cur_bind_label = super::modmenu::format_bind(cur_bind_mask);
+    let mod_sub = format!("独立的左上角 GTA 风格手柄修改菜单 · 切换键：{cur_bind_label}");
+    let mod_active = glass_row(
+        ui,
+        state,
+        "overlay.mod_menu_enabled",
+        "启用控制器修改菜单",
+        Some((mod_sub.as_str(), DIM)),
+        Some(("实时", TEAL_SOFT, TEAL)),
+        mod_on,
+        |ui| {
+            if vice_toggle(ui, &mut mod_on).changed() {
+                super::modmenu::set_enabled(mod_on);
+            }
+        },
+    );
+    if mod_active {
+        *inspector = InspectorInfo {
+            title: "控制器修改菜单".to_owned(),
+            body: "启用独立的手柄版左上角 GTA 风格浮层修改菜单（方向键导航与调节，A 选择/切换，B 返回/关闭）。左右摇杆与扳机保持空闲，可继续行走或驾驶。保存在 overlay.txt（VICTORY_MOD_MENU=0 可禁用）。".to_owned(),
+            reset_entry: None,
+        };
+    }
+
+    let capturing = super::modmenu::is_capturing_bind();
+    if capturing && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        super::modmenu::cancel_bind_capture();
+    }
+    let capturing = super::modmenu::is_capturing_bind();
+    let preview_mask = super::modmenu::bind_capture_preview();
+    let is_custom_bind = cur_bind_mask != super::modmenu::btn::DEFAULT_TOGGLE;
+    let bind_sub_text = if capturing {
+        if preview_mask != 0 {
+            format!("按住 {} — 松手保存", super::modmenu::format_bind(preview_mask))
+        } else {
+            "按下手柄上的任意单键或双键组合…".to_owned()
+        }
+    } else {
+        "支持任意单个手柄按键或双键组合".to_owned()
+    };
+    let bind_sub_color = if capturing { ROSE_TEXT } else { DIM };
+    let bind_active = glass_row(
+        ui,
+        state,
+        "overlay.mod_menu_bind",
+        "控制器切换键",
+        Some((bind_sub_text.as_str(), bind_sub_color)),
+        Some(("实时", TEAL_SOFT, TEAL)),
+        is_custom_bind || capturing,
+        |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                if capturing {
+                    if chip_button(ui, "取消", false, true).clicked() {
+                        super::modmenu::cancel_bind_capture();
+                    }
+                    let pill_txt = if preview_mask != 0 {
+                        super::modmenu::format_bind(preview_mask)
+                    } else {
+                        "等待按键…".to_owned()
+                    };
+                    egui::Frame::new()
+                        .fill(ROSE_SOFT)
+                        .stroke(Stroke::new(1.0_f32, ROSE_BORDER))
+                        .corner_radius(CornerRadius::same(3))
+                        .inner_margin(Margin::symmetric(8, 3))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(pill_txt).size(11.0).strong().color(ROSE_TEXT));
+                        });
+                } else {
+                    if is_custom_bind && chip_button(ui, "↺", false, mod_on).on_hover_text("重置为 LB + 十字键右").clicked() {
+                        super::modmenu::reset_bind();
+                    }
+                    if chip_button(ui, "绑定", false, mod_on).clicked() {
+                        super::modmenu::start_bind_capture();
+                    }
+                    egui::Frame::new()
+                        .fill(GLASS_WELL)
+                        .stroke(Stroke::new(1.0_f32, BORDER_GLASS))
+                        .corner_radius(CornerRadius::same(3))
+                        .inner_margin(Margin::symmetric(8, 3))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(&cur_bind_label)
+                                    .size(11.0)
+                                    .strong()
+                                    .color(if mod_on { ROSE_TEXT } else { FAINT }),
+                            );
+                        });
+                }
+            });
+        },
+    );
+    if bind_active {
+        *inspector = InspectorInfo {
+            title: "控制器切换键".to_owned(),
+            body: "点击“绑定”，然后按下手柄的单个按键，或按住双键组合（如 LB + 十字键右、LB + RB）并松开保存。保存在 overlay.txt。".to_owned(),
+            reset_entry: None,
+        };
+    }
+
     section_label(ui, "F3 性能 HUD");
 
     let mut hud_on = super::hud_shown();
@@ -4505,45 +4616,56 @@ fn global_search_view(ui: &mut egui::Ui, state: &mut MenuState, q: &str, inspect
     let show_sys_header = |ui: &mut egui::Ui, shown: &mut bool| {
         if !*shown {
             *shown = true;
-            section_label(ui, "System & Overlay");
+            section_label(ui, "系统与覆盖层");
         }
     };
 
-    if matches("hud f3 overlay performance stats telemetry") {
+    if matches("hud f3 overlay performance stats telemetry 帧率 性能 遥测 浮层") {
         hits += 1;
         show_sys_header(ui, &mut sys_matched);
         let mut hud_on = super::hud_shown();
-        glass_row(ui, state, "gsearch.hud", "显示 F3 性能 HUD", Some(("Toggle F3 overlay", DIM)), None, hud_on, |ui| {
+        glass_row(ui, state, "gsearch.hud", "显示 F3 性能 HUD", Some(("切换 F3 浮层", DIM)), None, hud_on, |ui| {
             if vice_toggle(ui, &mut hud_on).changed() {
                 super::set_hud(hud_on);
             }
         });
     }
-    if matches("pipeline compile progress bar pso shader banner hud") {
+    if matches("pipeline compile progress bar pso shader banner hud 管线 着色器 编译 进度") {
         hits += 1;
         show_sys_header(ui, &mut sys_matched);
         let mut pso_banner = super::pipeline_banner_enabled();
-        glass_row(ui, state, "gsearch.pipeline_banner", "显示管线编译进度条", Some(("Top-center progress bar while pipelines compile", DIM)), None, pso_banner, |ui| {
+        glass_row(ui, state, "gsearch.pipeline_banner", "显示管线编译进度条", Some(("管线编译时在屏幕顶部中央显示进度条", DIM)), None, pso_banner, |ui| {
             if vice_toggle(ui, &mut pso_banner).changed() {
                 super::set_pipeline_banner(pso_banner);
             }
         });
     }
-    if matches("speedometer speedo rpm gear mph kmh vehicle hud") {
+    if matches("mod menu controller gamepad trainer hotkey bind dpad 手柄 修改菜单 热键 组合键") {
+        hits += 1;
+        show_sys_header(ui, &mut sys_matched);
+        let mut mod_on = super::modmenu::is_enabled();
+        let bind_hint = format!("控制器切换键：{} · 可在 HUD 与覆盖层中配置", super::modmenu::format_bind(super::modmenu::bind_mask()));
+        glass_row(ui, state, "gsearch.modmenu", "控制器修改菜单", Some((bind_hint.as_str(), DIM)), None, mod_on, |ui| {
+            if vice_toggle(ui, &mut mod_on).changed() {
+                super::modmenu::set_enabled(mod_on);
+            }
+        });
+    }
+    if matches("speedometer speedo rpm gear mph kmh vehicle hud 速度表 转速 档位 车速") {
         hits += 1;
         show_sys_header(ui, &mut sys_matched);
         let mut speedo = super::speedo_enabled();
-        glass_row(ui, state, "gsearch.speedo", "显示载具速度表", Some(("Bottom-right RPM, gear & speed", DIM)), None, speedo, |ui| {
+        glass_row(ui, state, "gsearch.speedo", "显示载具速度表", Some(("右下角转速、档位与速度", DIM)), None, speedo, |ui| {
             if vice_toggle(ui, &mut speedo).changed() {
                 super::set_speedo(speedo);
             }
         });
     }
-    if matches("move passthrough input walk menu open") {
+    if matches("move passthrough input walk menu open 移动 透传 菜单") {
         hits += 1;
         show_sys_header(ui, &mut sys_matched);
         let mut pt = crate::live::MENU_PASSTHROUGH.get();
-        glass_row(ui, state, "gsearch.move", "Move while menu open", Some(("Pass game controls through F1 menu", DIM)), None, pt, |ui| {
+        glass_row(ui, state, "gsearch.move", "菜单打开时仍可移动", Some(("打开 F1 菜单时把游戏操作透传下去", DIM)), None, pt, |ui| {
             if vice_toggle(ui, &mut pt).changed() {
                 crate::live::MENU_PASSTHROUGH.store(pt);
                 crate::live::menu_passthrough_changed();
@@ -4551,31 +4673,17 @@ fn global_search_view(ui: &mut egui::Ui, state: &mut MenuState, q: &str, inspect
             }
         });
     }
-    if matches("fps cap frame rate limit 30 60 120 uncapped display fsr upscaler") {
+    if matches("fps cap frame rate limit 30 60 120 uncapped display fsr dlss upscaler ray tracing rt dxr") {
         hits += 1;
         show_sys_header(ui, &mut sys_matched);
         let mut go_display = false;
-        glass_row(ui, state, "gsearch.display", "Display & FPS settings", Some(("FPS cap, FSR upscaler, frame gen", DIM)), None, false, |ui| {
-            if chip_button(ui, "Open Display →", false, true).clicked() {
+        glass_row(ui, state, "gsearch.display", "显示与帧率设置", Some(("帧率上限、升采样、帧生成、光线追踪", DIM)), None, false, |ui| {
+            if chip_button(ui, "打开显示页 →", false, true).clicked() {
                 go_display = true;
             }
         });
         if go_display {
             state.tab = Tab::Display;
-            state.global_search.clear();
-        }
-    }
-    if matches("graphics quality shadows lighting reflections preset ultra high low") {
-        hits += 1;
-        show_sys_header(ui, &mut sys_matched);
-        let mut go_gfx = false;
-        glass_row(ui, state, "gsearch.gfx", "Graphics Quality settings", Some(("Live presets & title quality knobs", DIM)), None, false, |ui| {
-            if chip_button(ui, "Open Graphics →", false, true).clicked() {
-                go_gfx = true;
-            }
-        });
-        if go_gfx {
-            state.tab = Tab::Graphics;
             state.global_search.clear();
         }
     }
@@ -4610,7 +4718,7 @@ fn global_search_view(ui: &mut egui::Ui, state: &mut MenuState, q: &str, inspect
         let show_cheat_header = |ui: &mut egui::Ui, shown: &mut bool| {
             if !*shown {
                 *shown = true;
-                section_label(ui, "Trainer Cheats");
+                section_label(ui, "修改器作弊");
             }
         };
 
@@ -6768,7 +6876,7 @@ fn dev_tab(
     // 4. Lighting Stand-in Tunables (only shown when stand-in is active)
     if ambient_on {
         ui.add_space(4.0);
-        egui::CollapsingHeader::new(RichText::new("LIGHTING STAND-IN TUNABLES (22)").size(10.5).strong().color(ROSE_TEXT))
+        egui::CollapsingHeader::new(RichText::new("光照替代可调参数（22）").size(10.5).strong().color(ROSE_TEXT))
             .default_open(false)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
@@ -6957,9 +7065,9 @@ impl SidebarPage {
 
     fn subtitle(self) -> &'static str {
         match self {
-            SidebarPage::Display => "帧率上限、FSR 升采样与帧生成",
+            SidebarPage::Display => "帧率上限、升采样、帧生成与光线追踪",
             SidebarPage::Graphics => "实时画质预设与引擎图形选项",
-            SidebarPage::Overlay => "F3 性能 HUD、速度表与菜单布局",
+            SidebarPage::Overlay => "控制器修改菜单、F3 HUD、速度表与菜单布局",
             SidebarPage::Keys => "重新绑定每个操作的键盘和鼠标按键",
             SidebarPage::Achievements => "游戏已解锁的成就，保存在本机",
             SidebarPage::Player => "生存能力、技能、通缉等级与传送",
@@ -7054,7 +7162,12 @@ fn visible_sidebar_pages() -> Vec<SidebarPage> {
     SidebarPage::ALL
         .into_iter()
         .filter(|p| match p.group() {
-            SidebarGroup::System => *p != SidebarPage::Achievements || crate::achieve::enabled(),
+            // Graphics Quality tab is hidden now that the native in-game
+            // Graphics menu is unlocked; live Ray Tracing lives on Display.
+            SidebarGroup::System => {
+                *p != SidebarPage::Graphics
+                    && (*p != SidebarPage::Achievements || crate::achieve::enabled())
+            }
             SidebarGroup::Trainer => cheats,
             SidebarGroup::Developer => dev,
         })
