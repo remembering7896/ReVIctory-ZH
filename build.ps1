@@ -43,10 +43,10 @@ New-Item -ItemType Directory -Force $out | Out-Null
 Copy-Item 'target\release\victory.exe' $out -Force
 Copy-Item 'README.md', '汉化说明.md' $out -Force -ErrorAction SilentlyContinue
 @"
-ReVIctory v0.9.0-zh-build2 简体中文汉化版
+ReVIctory v0.10.0-zh-build1 简体中文汉化版
 启动器：victory.exe（不带参数双击）
 构建时间：$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
-上游：ReTerryDavis/ReVIctory c57b068
+上游：ReTerryDavis/ReVIctory dd307da
 "@ | Set-Content (Join-Path $out '编译信息.txt') -Encoding utf8
 
 $zip = Join-Path $root 'ReVIctory-ZH-win64.zip'

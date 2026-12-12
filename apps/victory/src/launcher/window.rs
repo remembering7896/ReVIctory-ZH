@@ -37,8 +37,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::agility::{self, PromptChoice};
 use super::choices::{
-    CAPS, Choices, INPLACE_MODES, OUTPUT_RESOLUTIONS, PROFILES, PROMPT_STYLES, THREAD_PROFILES, extra, logical_cpus,
-    thread_counts, threads_for,
+    CAPS, Choices, HDR_PEAKS, INPLACE_MODES, OUTPUT_RESOLUTIONS, PROFILES, PROMPT_STYLES, THREAD_PROFILES, extra,
+    logical_cpus, thread_counts, threads_for,
 };
 use super::overrides::{self, OverrideSpec};
 use super::pagefile::{self, PagefileHealth, PagefileInfo};
@@ -253,6 +253,8 @@ enum What {
     Cap,
     Borderless,
     Console,
+    Hdr,
+    HdrPeak,
     // Settings -> Upscaling & Quality
     Fsr,
     FsrVersion,
@@ -329,7 +331,7 @@ struct Widget {
 }
 
 const fn disp_row(what: What, kind: Kind, label: &'static str, y: i32, help: &'static str) -> Widget {
-    Widget { what, scope: Scope::Settings(SettingsSub::Display), kind, label, help, at: [260, y, 856, 56] }
+    Widget { what, scope: Scope::Settings(SettingsSub::Display), kind, label, help, at: [260, y, 856, 46] }
 }
 
 const fn upsc_row(what: What, kind: Kind, label: &'static str, y: i32, help: &'static str) -> Widget {
@@ -352,7 +354,7 @@ const fn button(what: What, scope: Scope, label: &'static str, at: [i32; 4], hel
     Widget { what, scope, kind: Kind::Button, label, help, at }
 }
 
-const WIDGETS: [Widget; 63] = [
+const WIDGETS: [Widget; 65] = [
     // --- Global top bar (46px high, sharp hairline-separated cells) ---
     Widget { what: What::TabPlay, scope: Scope::Global, kind: Kind::Tab, label: "开始游戏", help: "启动主页：快速切换配置档、查看画面摘要和启动控制。", at: [192, 0, 114, 46] },
     Widget { what: What::TabSettings, scope: Scope::Global, kind: Kind::Tab, label: "设置", help: "显示、升采样、游戏与启动、引擎缓存和自定义启动覆盖项。", at: [306, 0, 124, 46] },
@@ -371,17 +373,20 @@ const WIDGETS: [Widget; 63] = [
     Widget { what: What::DockStatusArea, scope: Scope::Dock, kind: Kind::BottomLink, label: "系统状态", help: "点击打开游戏与缓存，或定位游戏可执行文件。", at: [24, 578, 850, 64] },
     button(What::DockPlay, Scope::Dock, "开始游戏", [896, 587, 228, 46], "预热完成后启动游戏；显示“先预热”时，点击会先翻译着色器并预热全部已知管线。"),
     // --- Settings left navigation rail (5 clean single-column categories, no numbers) ---
-    Widget { what: What::SubDisplay, scope: Scope::Tab(Tab::Settings), kind: Kind::SubTab, label: "显示与输出", help: "输出分辨率、Hor+ 超宽屏补丁、帧率上限、全屏与控制台目标。", at: [0, 86, 226, 40] },
+    Widget { what: What::SubDisplay, scope: Scope::Tab(Tab::Settings), kind: Kind::SubTab, label: "显示与输出", help: "输出分辨率、Hor+ 超宽屏补丁、帧率上限、全屏、控制台目标与 HDR10。", at: [0, 86, 226, 40] },
     Widget { what: What::SubUpscaling, scope: Scope::Tab(Tab::Settings), kind: Kind::SubTab, label: "升采样与画质", help: "NVIDIA DLSS / AMD FSR 档位、升采样引擎、帧生成、光线追踪、PC 高画质与性能模式。", at: [0, 126, 226, 40] },
     Widget { what: What::SubGame, scope: Scope::Tab(Tab::Settings), kind: Kind::SubTab, label: "游戏与启动", help: "游戏可执行文件、跳过片头、按钮提示、手机网页应用、自动预热、日志与更新。", at: [0, 166, 226, 40] },
     Widget { what: What::SubEngine, scope: Scope::Tab(Tab::Settings), kind: Kind::SubTab, label: "引擎与缓存", help: "渲染器预设、工作线程、就地内存、页面文件健康与着色器/管线缓存。", at: [0, 206, 226, 40] },
     Widget { what: What::SubOverrides, scope: Scope::Tab(Tab::Settings), kind: Kind::SubTab, label: "启动覆盖项", help: "搜索、添加、编辑和删除自定义 VICTORY_* 环境变量覆盖项。", at: [0, 246, 226, 40] },
     // --- Settings -> Display & Output (Single-column AAA video-menu rows) ---
-    disp_row(What::Resolution, Kind::Dropdown, "输出分辨率", 106, "游戏输出分辨率（默认 4K、原生显示器、16:9、16:10、21:9 或 32:9）。非 16:9 模式会自动启用 Hor+ 超宽屏补丁。"),
-    disp_row(What::Ultrawide, Kind::Switch, "超宽屏 Hor+ 补丁", 164, "移除主机的 16:9 比例锁定，让相机在 16:10、21:9 和 32:9 显示器上以真正的 Hor+ 透视渲染，画面不拉伸。"),
-    disp_row(What::Cap, Kind::Dropdown, "帧率上限", 222, "游戏自身的帧率上限，与游戏内 F1 菜单实时同步。"),
-    disp_row(What::Borderless, Kind::Switch, "无边框全屏", 280, "铺满显示器，不显示窗口边框。"),
-    disp_row(What::Console, Kind::Dropdown, "主机型号", 338, "游戏认为自己运行在哪台主机上（决定内部渲染分辨率和内存配置）。"),
+    disp_row(What::Resolution, Kind::Dropdown, "输出分辨率", 102, "游戏输出分辨率（默认 4K、原生显示器、16:9、16:10、21:9 或 32:9）。非 16:9 模式会自动启用 Hor+ 超宽屏补丁。"),
+    disp_row(What::Ultrawide, Kind::Switch, "超宽屏 Hor+ 补丁", 150, "移除主机的 16:9 比例锁定，让相机在 16:10、21:9 和 32:9 显示器上以真正的 Hor+ 透视渲染，画面不拉伸。"),
+    disp_row(What::Cap, Kind::Dropdown, "帧率上限", 198, "游戏自身的帧率上限，与游戏内 F1 菜单实时同步。"),
+    disp_row(What::Borderless, Kind::Switch, "无边框全屏", 246, "铺满显示器，不显示窗口边框。"),
+    disp_row(What::Console, Kind::Dropdown, "主机型号", 294, "游戏认为自己运行在哪台主机上（决定内部渲染分辨率和内存配置）。"),
+    disp_row(What::Hdr, Kind::Switch, "HDR10 输出", 342, "当 Windows 为显示器开启 HDR 时，游戏按显示器的亮度以 HDR10 渲染（VICTORY_HDR10=auto）。Windows HDR 关闭时游戏仍是 SDR，与以前一样。启动前请先开启 Windows HDR（Win+Alt+B）；游戏中关闭 HDR 会把画面色调映射回 SDR。F1 覆盖层的亮度：F1 > 游戏设置 > HDR 输出。"),
+    disp_row(What::HdrPeak, Kind::Dropdown, "HDR 峰值亮度", 390, "游戏做色调映射的亮度上限（VICTORY_HDR_MAX_NITS）。\"显示器自报\"使用 Windows 从显示器读到的值；数值不准时请手动选择，例如 True Black 400 模式却报 1000 尼特的 OLED。"),
+
     // --- Settings -> Upscaling & Quality (Single-column AAA rows) ---
     upsc_row(What::Fsr, Kind::Dropdown, "升采样档位", 102, "用 PC 升采样替代游戏自带的升采样（NVIDIA DLSS 或 AMD FSR）。档位越低，GPU 负载越小。"),
     upsc_row(What::FsrVersion, Kind::Dropdown, "升采样引擎", 152, "NVIDIA DLSS（RTX 显卡经 Streamline）、支持时的 AMD FSR 4，或 AMD FSR 3.1。FSR 版本也可在游戏内（F1）切换。"),
@@ -780,6 +785,17 @@ fn values_for(what: What, c: &Choices, save_profiles: &[ProfileInfo]) -> (Vec<St
             (names, at)
         }
         What::Console => fixed(&["Xbox Series X", "Xbox Series S"], usize::from(c.series_s)),
+        What::HdrPeak => {
+            let names = HDR_PEAKS
+                .iter()
+                .enumerate()
+                .map(|(i, (_, label))| match (i, display_hdr()) {
+                    (0, Some((_, lum))) => format!("{label} ({:.0} nits)", lum[1]),
+                    _ => (*label).to_owned(),
+                })
+                .collect();
+            (names, c.hdr_peak.min(HDR_PEAKS.len() - 1))
+        }
         What::Inplace => fixed(&INPLACE_MODES, usize::from(c.inplace.min(2))),
         What::Threads => {
             let cpus = logical_cpus();
@@ -889,6 +905,7 @@ fn choose_for(what: What, at: usize, c: &mut Choices, save_profiles: &[ProfileIn
             }
         }
         What::Console => c.series_s = at == 1,
+        What::HdrPeak => c.hdr_peak = at.min(HDR_PEAKS.len() - 1),
         What::Inplace => c.inplace = at.min(2) as u8,
         What::Threads => c.threads = at.min(THREAD_PROFILES.len() - 1),
         What::Prompts => c.prompts = at.min(PROMPT_STYLES.len() - 1),
@@ -919,6 +936,7 @@ fn switch_of(what: What, c: &mut Choices) -> Option<&mut bool> {
         What::Framegen => &mut c.framegen,
         What::Ultrawide => &mut c.ultrawide,
         What::Borderless => &mut c.borderless,
+        What::Hdr => &mut c.hdr,
         What::RayTracing => &mut c.ray_tracing,
         What::PcQuality => &mut c.pc_quality,
         What::PerformanceMode => &mut c.performance_mode,
@@ -944,6 +962,7 @@ fn usable(what: What, c: &Choices, cache: CacheHealth, has_progress: bool) -> bo
     match what {
         What::FsrVersion | What::Framegen => c.fsr != 0,
         What::FramegenVersion => c.fsr != 0 && c.framegen,
+        What::HdrPeak => c.hdr,
         What::Threads => c.fast,
         What::GpuSelect => !BUSY.load(Ordering::Acquire),
         What::HomeProfile | What::ProfileNew | What::ProfileDuplicate => !BUSY.load(Ordering::Acquire),
@@ -1575,10 +1594,11 @@ fn draw_play_hub(c: &Canvas, s: &State, a: &Assets) {
         let (out_w, out_h) = s.choices.effective_output();
         let (caps, cap_i) = values(What::Cap, &s.choices);
         let cap_lbl = caps.get(cap_i).map_or("30 fps", String::as_str);
+        let hdr_tag = if s.choices.hdr && display_hdr().is_some_and(|(on, _)| on) { "  \u{00b7}  HDR10" } else { "" };
         let res_line = if s.choices.ultrawide || victory_loader::resolution::is_non_16_9(out_w, out_h) {
-            format!("{out_w}\u{00d7}{out_h} UW  \u{00b7}  {cap_lbl}")
+            format!("{out_w}\u{00d7}{out_h} UW  \u{00b7}  {cap_lbl}{hdr_tag}")
         } else {
-            format!("{out_w}\u{00d7}{out_h}  \u{00b7}  {cap_lbl}")
+            format!("{out_w}\u{00d7}{out_h}  \u{00b7}  {cap_lbl}{hdr_tag}")
         };
         c.text(&res_line, [w.at[0] + 22, w.at[1] + 36, w.at[2] - 44, 22], 14, 700, INK, LINE);
 
@@ -1677,6 +1697,39 @@ fn draw_play_hub(c: &Canvas, s: &State, a: &Assets) {
     }
 }
 
+/// What the primary monitor can show in HDR (`victory_gpu::hdr::probe_primary`:
+/// Windows HDR on, its luminance), asked at most every 3 s so that painting
+/// stays quick and a Win+Alt+B while the launcher is open is seen.
+fn display_hdr() -> Option<(bool, [f32; 3])> {
+    type Probe = Option<(bool, [f32; 3])>;
+    static CACHE: std::sync::Mutex<Option<(std::time::Instant, Probe)>> = std::sync::Mutex::new(None);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, probe)) = *cache
+        && at.elapsed() < std::time::Duration::from_secs(3)
+    {
+        return probe;
+    }
+    let probe = victory_gpu::hdr::probe_primary();
+    *cache = Some((std::time::Instant::now(), probe));
+    probe
+}
+
+/// The HDR state a launch would get: a headline, a detail and its colour.
+fn hdr_status(c: &Choices) -> (&'static str, String, u32) {
+    if !c.hdr {
+        return ("关闭", "SDR 输出".into(), DIM);
+    }
+    let peak = HDR_PEAKS.get(c.hdr_peak).and_then(|(k, _)| k.parse::<f32>().ok());
+    match display_hdr() {
+        Some((true, lum)) => {
+            let nits = peak.unwrap_or(lum[1]);
+            ("HDR10", format!("Windows HDR 已开启 \u{00b7} {nits:.0} 尼特"), GOOD)
+        }
+        Some((false, _)) => ("待命", "Windows HDR 未开启（Win+Alt+B）".into(), AMBER),
+        None => ("自动", "跟随 Windows HDR".into(), SUBTEXT),
+    }
+}
+
 /// Crisp single-line subtitle shown directly beneath wide single-column setting rows.
 fn short_row_desc(what: What) -> Option<&'static str> {
     Some(match what {
@@ -1685,6 +1738,8 @@ fn short_row_desc(what: What) -> Option<&'static str> {
         What::Cap => "目标帧率上限；与游戏内 F1 菜单实时同步。",
         What::Borderless => "无边框全屏窗口，匹配桌面显示。",
         What::Console => "模拟的主机配置（内部渲染分辨率和内存等级）。",
+        What::Hdr => "Windows 为显示器开启 HDR 时输出 HDR10，否则为 SDR。",
+        What::HdrPeak => "游戏色调映射的亮度上限；仅在显示器上报值不准时才改。",
         What::Fsr => "用 PC 升采样档位（NVIDIA DLSS 或 AMD FSR）替代游戏自带升采样。",
         What::FsrVersion => "当前升采样后端（NVIDIA DLSS via Streamline、AMD FSR 4 或 FSR 3.1）。",
         What::Framegen => "在真实帧之间插入生成帧（需要 PC 升采样）。",
@@ -1862,7 +1917,7 @@ fn draw_settings_help(c: &Canvas, s: &State, active_idx: Option<usize>) {
 
     // On the Launch Overrides tab, hovering or editing an override row shows its details in the rail.
     if s.settings_sub == SettingsSub::Overrides {
-        let focus_row = s.override_editing.or_else(|| match s.override_hot {
+        let focus_row = s.override_editing.or(match s.override_hot {
             Some(
                 OverrideHit::Row(i)
                 | OverrideHit::Value(i)
@@ -1905,6 +1960,10 @@ fn draw_settings_help(c: &Canvas, s: &State, active_idx: Option<usize>) {
             } else {
                 ("同步", "与 F1 菜单共享".into(), ACCENT)
             }
+        }
+        What::Hdr | What::HdrPeak => {
+            let (v, sub, col) = hdr_status(&s.choices);
+            ("HDR", format!("{v} \u{00b7} {sub}"), col)
         }
         What::Threads => {
             let (thin, wide) = thread_counts(s.choices.threads);
@@ -2087,7 +2146,7 @@ fn draw_overrides_tab(c: &Canvas, s: &State) {
             let desc_w = (desc_right - OV_COL_DESC_X).max(60);
             let desc = spec.map_or("自定义 VICTORY_* 环境覆盖项。", |sp| sp.desc);
             c.text(desc, [OV_COL_DESC_X, r[1], desc_w, r[3]], 11, 400, SUBTEXT, LINE);
-            for (hi, (hint, pr)) in hints.iter().zip(prects.into_iter()).enumerate() {
+            for (hi, (hint, pr)) in hints.iter().zip(prects).enumerate() {
                 let active_h = val == hint;
                 let hot_h = s.override_hot == Some(OverrideHit::Preset(row_i, hi));
                 let (bg, bd, fg) = if active_h {
@@ -2393,11 +2452,11 @@ fn draw_settings(c: &Canvas, s: &State) {
     match s.settings_sub {
         SettingsSub::Display => {
             c.text("显示与输出", [260, 62, 360, 22], 12, 700, ACCENT, LINE);
-            c.text("输出分辨率、Hor+ 超宽屏补丁与帧率控制", [560, 62, 556, 22], 11, 400, DIM, LINE | DT_RIGHT);
+            c.text("输出分辨率、Hor+ 超宽屏补丁、帧率控制与 HDR10", [520, 62, 596, 22], 11, 400, DIM, LINE | DT_RIGHT);
             c.line_argb(260, 94, 1116, 94, 1.0, HAIRLINE_ARGB);
 
             // Clean 4-column live output summary strip at bottom of Display pane.
-            let info_box = [260, 424, 856, 118];
+            let info_box = [260, 448, 856, 112];
             c.slate_panel(info_box, PANEL_BG_ARGB, HAIRLINE_ARGB);
             c.fill_rect_argb([info_box[0], info_box[1], 2, info_box[3]], 0xff00_0000 | ACCENT);
             c.text("当前输出摘要", [info_box[0] + 16, info_box[1] + 12, 300, 16], 10, 700, DIM, LINE);
@@ -2411,6 +2470,7 @@ fn draw_settings(c: &Canvas, s: &State) {
             } else {
                 "原生 / 动态".into()
             };
+            let (hdr_v, hdr_sub, hdr_col) = hdr_status(&s.choices);
             let cols = [
                 ("输出", format!("{out_w}\u{00d7}{out_h}"), aspect_label(out_w, out_h), INK),
                 (
@@ -2420,7 +2480,7 @@ fn draw_settings(c: &Canvas, s: &State) {
                     if uw_on { GOOD } else { DIM },
                 ),
                 ("渲染目标", render_str, if s.choices.fsr != 0 { "升采样输入" } else { "由游戏控制" }, GOOD),
-                ("着色器缓存", "无需重建".into(), "分辨率安全", SUBTEXT),
+                ("HDR", hdr_v.into(), hdr_sub.as_str(), hdr_col),
             ];
             let col_w = info_box[2] / 4;
             for (i, (k, v, sub, col)) in cols.into_iter().enumerate() {
@@ -2594,7 +2654,7 @@ fn draw_settings(c: &Canvas, s: &State) {
             // Top half: 2 side-by-side status columns.
             c.text("已翻译着色器", [cache_box[0] + 18, cache_box[1] + 14, 380, 15], 10, 700, FAINT, LINE);
             c.text(&sh_val, [cache_box[0] + 18, cache_box[1] + 33, 390, 22], 14, 700, sh_col, LINE);
-            c.text(&sh_sub, [cache_box[0] + 18, cache_box[1] + 55, 390, 16], 11, 400, DIM, LINE);
+            c.text(sh_sub, [cache_box[0] + 18, cache_box[1] + 55, 390, 16], 11, 400, DIM, LINE);
 
             let mid_x = cache_box[0] + 428;
             c.line_argb(mid_x, cache_box[1] + 16, mid_x, cache_box[1] + 74, 1.0, HAIRLINE_SOFT_ARGB);
@@ -3035,7 +3095,7 @@ fn begin_override_edit(window: HWND, row_i: usize) {
         let edit = GetDlgItem(window, OVERRIDE_VAL_EDIT);
         if !edit.is_null() {
             SetFocus(edit);
-            SendMessageW(edit, EM_SETSEL as u32, 0, -1);
+            SendMessageW(edit, EM_SETSEL, 0, -1);
         }
     }
     again(window);
@@ -5404,6 +5464,7 @@ mod tests {
             What::Resolution,
             What::Cap,
             What::Console,
+            What::HdrPeak,
             What::Inplace,
             What::Threads,
             What::Prompts,
